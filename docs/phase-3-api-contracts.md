@@ -106,81 +106,59 @@ Duplicate-registration exception type and replacement semantics remain Proposed.
 
 ## 3. Environment and NativeEnvironment
 
-### 3.1. Proposed minimal interface
+### 3.1. Environment interface and NativeEnvironment API
 
-```cpp
-namespace ogk::env
-{
-    struct ProcessRequest
-    {
-        std::string executable;
-        std::vector<std::string> arguments;
-        std::chrono::milliseconds timeout;
-        std::size_t stdout_limit_bytes;
-        std::size_t stderr_limit_bytes;
-    };
+The existing `Environment` interface and its public types remain unchanged. In
+particular, `ProcessStopReason` includes `Signaled`, and `ProcessResult`
+includes `signal_number`, in addition to the other fields declared in
+`include/ogk/env/environment.hpp`.
 
-    enum class ProcessStopReason
-    {
-        Exited,
-        TimedOut,
-        OutputLimit
-    };
+`NativeEnvironment` implements the existing interface. Its constructor accepts
+one workspace root, an executable allowlist, and an environment-variable
+allowlist. The workspace root is canonicalized once at construction. The
+executable allowlist contains absolute canonical paths; environment variables
+must be explicitly allowlisted before a process implementation may expose
+them.
 
-    struct ProcessResult
-    {
-        ProcessStopReason stop_reason;
-        std::optional<int> exit_code;
-        std::vector<std::byte> stdout_bytes;
-        std::vector<std::byte> stderr_bytes;
-        bool truncated;
-    };
-
-    class Environment
-    {
-    public:
-        virtual ~Environment() = default;
-
-        virtual std::string read_text(std::string_view path) = 0;
-        virtual void write_text(
-            std::string_view path,
-            std::string_view content,
-            bool overwrite
-        ) = 0;
-        virtual std::vector<std::byte> read_binary(
-            std::string_view path
-        ) = 0;
-        virtual ProcessResult run_process(
-            const ProcessRequest& request
-        ) = 0;
-    };
-}
-```
-
-All signatures and result types above are Proposed. `read_binary()` is an internal capability for VisionAnalyzeTool; binary data is not exposed as a Tool argument or returned directly to the LLM.
+`read_binary()` preserves raw bytes. `read_text()` validates UTF-8 and fails
+with `ExecutionFailed` for invalid input; it does not return partial content
+when a read or validation fails.
 
 ### 3.2. Process behavior
 
-Existing design limits are a 10-second default timeout, a 60-second maximum timeout, and 1 MiB maximum for each output stream. Executable and argv remain separate; arbitrary shell command strings are prohibited. The executable is checked against an allowlist after path normalization. On Linux, timeout/output-limit termination must clean up the process group, not only the parent.
+The approved design limits are a 10-second default timeout, a 60-second
+maximum timeout, and 1 MiB maximum for each output stream. Executable and argv
+remain separate; arbitrary shell command strings are prohibited. The
+executable allowlist contains absolute canonical paths, and environment
+variables are explicitly allowlisted. On Linux, timeout/output-limit
+termination must clean up the process group, not only the parent.
 
 Proposed API choice: timeout and byte limits are supplied by trusted Tool/Environment configuration, not by `exec` arguments. `exec` has no timeout field in its proposed JSON Schema. The configured timeout must be greater than zero and at most 60 seconds; the default is 10 seconds.
 
 `ProcessResult` carries raw bytes so ExecTool can apply P3-D50. The proposed behavior for output validation and termination is detailed in `phase-3-tool-specs.md`. Exit code is absent when the process is forcibly terminated before a normal exit.
 
-### 3.3. File behavior and unresolved configuration
+### 3.3. File behavior and remaining limitations
 
-Text reads return UTF-8 text; invalid UTF-8 maps to `ExecutionFailed`. Writes do not overwrite by default and do not create missing parent directories. The proposed `overwrite` argument is applied by the Tool, not by JSON Schema defaults.
+NativeEnvironment uses exactly one canonicalized workspace root. File paths
+must be relative. Absolute paths, any `..` component, and symlinks in any path
+component are rejected; file operations must remain below the workspace root.
+Linux implementations use descriptor-relative operations and `O_NOFOLLOW`
+where appropriate. TOCTOU remains a documented limitation; NativeEnvironment
+is not a complete security sandbox.
 
-The following remain Proposed/TBD and must be fixed before implementation:
+`read_text()` returns UTF-8 text and maps invalid UTF-8 to `ExecutionFailed`.
+It does not return partial content if reading or UTF-8 validation fails.
+`read_binary()` preserves the exact bytes read.
 
-- How allowed roots are configured and whether relative paths are resolved against a configured working directory.
-- Exact path normalization and canonicalization rules.
-- Symlink behavior, including links that resolve outside an allowed root.
-- The residual TOCTOU limitation; NativeEnvironment is not a complete security sandbox.
-- Exact file errors and their Tool ErrorCode mappings.
-- Atomicity expectations for writes and behavior if overwrite races with another writer.
-- Process launch error classification.
-- Platform-specific process guarantees beyond the existing Linux support statement.
+Writes do not create missing parent directories. With `overwrite=false`, a
+write creates the target only if it does not already exist. With
+`overwrite=true`, an existing target may be overwritten; atomicity and
+rollback are not guaranteed. The `overwrite` argument is applied by the Tool,
+not by JSON Schema defaults.
+
+Exact file-error mappings and process-launch error classification remain
+unspecified. TOCTOU and platform-specific process guarantees beyond the
+existing Linux support statement remain limitations.
 
 Proposed tests include text read/write using FakeEnvironment; invalid UTF-8 read; missing/out-of-scope paths; overwrite on/off; absent parent directory; binary image read; process exit, timeout, output cap, invalid UTF-8 output, and process-group cleanup on Linux.
 

@@ -32,9 +32,17 @@ find_package(CURL REQUIRED)
 
 # Main library
 add_library(ogk_agent
+    src/env/native_environment.cpp
     src/llm/llm_errors.cpp
     src/llm/ollama_client.cpp
 )
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(ogk_agent
+        PRIVATE
+            src/env/native_environment_linux.cpp
+    )
+endif()
 
 target_include_directories(ogk_agent
     PUBLIC
