@@ -98,4 +98,20 @@ if(BUILD_TESTING)
             $<TARGET_FILE:ogk_integration_tests>
     )
 
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(ogk_native_environment_linux_tests
+            tests/native_environment_linux_tests.cpp
+        )
+
+        target_link_libraries(ogk_native_environment_linux_tests
+            PRIVATE
+                ogk_agent
+        )
+
+        add_test(
+            NAME ogk_native_environment_linux_tests
+            COMMAND ogk_native_environment_linux_tests
+        )
+    endif()
+
 endif()

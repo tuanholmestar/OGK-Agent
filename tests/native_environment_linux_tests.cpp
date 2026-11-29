@@ -1,0 +1,869 @@
+#include <ogk/env/native_environment.hpp>
+
+#include <chrono>
+#include <csignal>
+#include <cstddef>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace std::chrono_literals;
+using ogk::env::EnvironmentError;
+using ogk::env::EnvironmentErrorKind;
+using ogk::env::NativeEnvironment;
+using ogk::env::ProcessRequest;
+using ogk::env::ProcessResult;
+using ogk::env::ProcessStopReason;
+
+std::filesystem::path test_executable;
+int total_tests = 0;
+int failed_tests = 0;
+
+void check(bool condition, const std::string& message)
+{
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+void check_environment_error(
+    const std::function<void()>& action,
+    EnvironmentErrorKind expected_kind,
+    const std::string& message
+)
+{
+    try {
+        action();
+    }
+    catch (const EnvironmentError& error) {
+        if (error.kind() == expected_kind) {
+            return;
+        }
+        throw std::runtime_error(message + " (unexpected EnvironmentErrorKind)");
+    }
+
+    throw std::runtime_error(message + " (no EnvironmentError was thrown)");
+}
+
+void run_test(const std::string& name, const std::function<void()>& test)
+{
+    ++total_tests;
+    std::cout << "[ RUN      ] " << name << '\n';
+    try {
+        test();
+        std::cout << "[       OK ] " << name << '\n';
+    }
+    catch (const std::exception& error) {
+        ++failed_tests;
+        std::cout << "[  FAILED  ] " << name << '\n';
+        std::cout << "             " << error.what() << '\n';
+    }
+}
+
+class TemporaryWorkspace {
+public:
+    TemporaryWorkspace()
+    {
+        const auto timestamp =
+            std::chrono::steady_clock::now().time_since_epoch().count();
+        const auto temporary_directory = std::filesystem::temp_directory_path();
+
+        for (std::size_t attempt = 0; attempt < 100; ++attempt) {
+            base_ = temporary_directory /
+                ("ogk-native-environment-" + std::to_string(timestamp) +
+                 "-" + std::to_string(attempt));
+            std::error_code error;
+            if (std::filesystem::create_directory(base_, error)) {
+                break;
+            }
+            if (error && error != std::errc::file_exists) {
+                throw std::runtime_error(
+                    "Unable to create temporary fixture: " + error.message()
+                );
+            }
+            base_.clear();
+        }
+        if (base_.empty()) {
+            throw std::runtime_error(
+                "Unable to reserve a unique temporary fixture directory"
+            );
+        }
+
+        workspace_ = base_ / "workspace";
+        std::error_code error;
+        if (!std::filesystem::create_directory(workspace_, error)) {
+            std::filesystem::remove_all(base_);
+            throw std::runtime_error(
+                "Unable to create temporary workspace: " + error.message()
+            );
+        }
+    }
+
+    ~TemporaryWorkspace()
+    {
+        std::error_code ignored;
+        std::filesystem::remove_all(base_, ignored);
+    }
+
+    TemporaryWorkspace(const TemporaryWorkspace&) = delete;
+    TemporaryWorkspace& operator=(const TemporaryWorkspace&) = delete;
+
+    [[nodiscard]] const std::filesystem::path& base() const noexcept
+    {
+        return base_;
+    }
+
+    [[nodiscard]] const std::filesystem::path& root() const noexcept
+    {
+        return workspace_;
+    }
+
+private:
+    std::filesystem::path base_;
+    std::filesystem::path workspace_;
+};
+
+void write_fixture_file(
+    const std::filesystem::path& path,
+    std::string_view contents
+)
+{
+    std::ofstream output(path, std::ios::binary);
+    check(static_cast<bool>(output), "Unable to create fixture file");
+    output.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+    check(static_cast<bool>(output), "Unable to write fixture file");
+}
+
+void write_fixture_file(
+    const std::filesystem::path& path,
+    const std::vector<std::byte>& contents
+)
+{
+    std::ofstream output(path, std::ios::binary);
+    check(static_cast<bool>(output), "Unable to create binary fixture file");
+    for (const std::byte value : contents) {
+        output.put(static_cast<char>(std::to_integer<unsigned char>(value)));
+    }
+    check(static_cast<bool>(output), "Unable to write binary fixture file");
+}
+
+std::string read_fixture_file(const std::filesystem::path& path)
+{
+    std::ifstream input(path, std::ios::binary);
+    check(static_cast<bool>(input), "Unable to read fixture file");
+    return std::string(
+        std::istreambuf_iterator<char>(input),
+        std::istreambuf_iterator<char>()
+    );
+}
+
+std::string bytes_as_string(const std::vector<std::byte>& bytes)
+{
+    std::string result;
+    result.reserve(bytes.size());
+    for (const std::byte value : bytes) {
+        result.push_back(static_cast<char>(std::to_integer<unsigned char>(value)));
+    }
+    return result;
+}
+
+ProcessResult run_child(
+    NativeEnvironment& environment,
+    std::vector<std::string> arguments,
+    std::chrono::milliseconds timeout = 2s,
+    std::size_t stdout_limit = 1024,
+    std::size_t stderr_limit = 1024
+)
+{
+    return environment.run_process(ProcessRequest{
+        test_executable.string(),
+        std::move(arguments),
+        timeout,
+        stdout_limit,
+        stderr_limit
+    });
+}
+
+int child_main(int argc, char* argv[])
+{
+    if (argc < 2) {
+        return 2;
+    }
+
+    const std::string_view mode(argv[1]);
+    if (mode == "--child-streams") {
+        std::cout << "stdout-exact";
+        std::cerr << "stderr-exact";
+        std::cout.flush();
+        std::cerr.flush();
+        return 0;
+    }
+    if (mode == "--child-echo-argument" && argc == 3) {
+        std::cout.write(argv[2], static_cast<std::streamsize>(std::char_traits<char>::length(argv[2])));
+        std::cout.flush();
+        return 0;
+    }
+    if (mode == "--child-exit" && argc == 3) {
+        return std::atoi(argv[2]);
+    }
+    if (mode == "--child-sleep") {
+        std::this_thread::sleep_for(5s);
+        return 0;
+    }
+    if (mode == "--child-large-stdout") {
+        const std::string output(2 * 1024 * 1024, 'o');
+        std::cout.write(output.data(), static_cast<std::streamsize>(output.size()));
+        std::cout.flush();
+        return 0;
+    }
+    if (mode == "--child-large-stdout-after-stderr") {
+        std::cerr << "stderr-before-limit";
+        std::cerr.flush();
+        const std::string output(2 * 1024 * 1024, 'o');
+        std::cout.write(output.data(), static_cast<std::streamsize>(output.size()));
+        std::cout.flush();
+        return 0;
+    }
+    if (mode == "--child-large-stderr-after-stdout") {
+        std::cout << "stdout-before-limit";
+        std::cout.flush();
+        const std::string output(2 * 1024 * 1024, 'e');
+        std::cerr.write(output.data(), static_cast<std::streamsize>(output.size()));
+        std::cerr.flush();
+        return 0;
+    }
+    if (mode == "--child-signal") {
+        std::raise(SIGTERM);
+        return 0;
+    }
+    if (mode == "--child-environment" && argc == 3) {
+        const char* value = std::getenv(argv[2]);
+        std::cout << (value == nullptr ? "<missing>" : value);
+        std::cout.flush();
+        return 0;
+    }
+    return 2;
+}
+
+void test_reads_text_file()
+{
+    TemporaryWorkspace fixture;
+    write_fixture_file(fixture.root() / "note.txt", "text content");
+    NativeEnvironment environment(fixture.root(), {}, {});
+
+    check(
+        environment.read_text("note.txt") == "text content",
+        "read_text should return the complete UTF-8 file content"
+    );
+}
+
+void test_missing_text_file_reports_not_found()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {}, {});
+
+    check_environment_error(
+        [&] { (void)environment.read_text("missing.txt"); },
+        EnvironmentErrorKind::NotFound,
+        "A missing file should report NotFound"
+    );
+}
+
+void test_reads_binary_bytes_unchanged()
+{
+    TemporaryWorkspace fixture;
+    const std::vector<std::byte> expected{
+        std::byte{0x00}, std::byte{0x41}, std::byte{0xFF}, std::byte{0x7F}
+    };
+    write_fixture_file(fixture.root() / "binary.dat", expected);
+    NativeEnvironment environment(fixture.root(), {}, {});
+
+    check(
+        environment.read_binary("binary.dat") == expected,
+        "read_binary should preserve every byte"
+    );
+}
+
+void test_writes_new_file()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {}, {});
+
+    environment.write_text("new.txt", "new content", false);
+    check(
+        read_fixture_file(fixture.root() / "new.txt") == "new content",
+        "write_text should create a new file with the exact contents"
+    );
+}
+
+void test_rejects_overwrite_when_disabled()
+{
+    TemporaryWorkspace fixture;
+    write_fixture_file(fixture.root() / "existing.txt", "original");
+    NativeEnvironment environment(fixture.root(), {}, {});
+
+    check_environment_error(
+        [&] { environment.write_text("existing.txt", "replacement", false); },
+        EnvironmentErrorKind::ExecutionFailed,
+        "overwrite=false should reject an existing file"
+    );
+    check(
+        read_fixture_file(fixture.root() / "existing.txt") == "original",
+        "A rejected overwrite must preserve the original file"
+    );
+}
+
+void test_overwrites_file_when_enabled()
+{
+    TemporaryWorkspace fixture;
+    write_fixture_file(fixture.root() / "existing.txt", "original");
+    NativeEnvironment environment(fixture.root(), {}, {});
+
+    environment.write_text("existing.txt", "replacement", true);
+    check(
+        read_fixture_file(fixture.root() / "existing.txt") == "replacement",
+        "overwrite=true should replace the complete file contents"
+    );
+}
+
+void test_does_not_create_missing_parent_directory()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {}, {});
+
+    check_environment_error(
+        [&] {
+            environment.write_text("missing-parent/file.txt", "content", false);
+        },
+        EnvironmentErrorKind::NotFound,
+        "A missing parent directory should not be created"
+    );
+    check(
+        !std::filesystem::exists(fixture.root() / "missing-parent"),
+        "write_text must not create the missing parent directory"
+    );
+}
+
+void test_invalid_utf8_fails_without_returning_text()
+{
+    TemporaryWorkspace fixture;
+    write_fixture_file(
+        fixture.root() / "invalid-utf8.txt",
+        std::vector<std::byte>{
+            std::byte{0x41}, std::byte{0xFF}, std::byte{0x42}
+        }
+    );
+    NativeEnvironment environment(fixture.root(), {}, {});
+
+    check_environment_error(
+        [&] { (void)environment.read_text("invalid-utf8.txt"); },
+        EnvironmentErrorKind::ExecutionFailed,
+        "Invalid UTF-8 should fail rather than return partial text"
+    );
+}
+
+void test_rejects_absolute_paths()
+{
+    TemporaryWorkspace fixture;
+    const auto outside_file = fixture.base() / "outside.txt";
+    write_fixture_file(outside_file, "protected");
+    NativeEnvironment environment(fixture.root(), {}, {});
+
+    check_environment_error(
+        [&] { (void)environment.read_text(outside_file.string()); },
+        EnvironmentErrorKind::InvalidArgument,
+        "An absolute file path should be rejected"
+    );
+    check_environment_error(
+        [&] { environment.write_text(outside_file.string(), "changed", true); },
+        EnvironmentErrorKind::InvalidArgument,
+        "An absolute write path should be rejected"
+    );
+    check(
+        read_fixture_file(outside_file) == "protected",
+        "An absolute write path must not modify the outside file"
+    );
+}
+
+void test_rejects_parent_directory_traversal()
+{
+    TemporaryWorkspace fixture;
+    const auto outside_file = fixture.base() / "outside.txt";
+    write_fixture_file(outside_file, "protected");
+    NativeEnvironment environment(fixture.root(), {}, {});
+
+    check_environment_error(
+        [&] { (void)environment.read_text("../outside.txt"); },
+        EnvironmentErrorKind::PermissionDenied,
+        "A path containing .. should be rejected"
+    );
+    check_environment_error(
+        [&] { environment.write_text("../outside.txt", "changed", true); },
+        EnvironmentErrorKind::PermissionDenied,
+        "A write path containing .. should be rejected"
+    );
+    check(
+        read_fixture_file(outside_file) == "protected",
+        "A traversal write must not modify the outside file"
+    );
+}
+
+void test_rejects_symlink_to_workspace_file()
+{
+    TemporaryWorkspace fixture;
+    write_fixture_file(fixture.root() / "target.txt", "inside");
+    std::error_code error;
+    std::filesystem::create_symlink(
+        fixture.root() / "target.txt",
+        fixture.root() / "alias.txt",
+        error
+    );
+    check(!error, "Unable to create the in-workspace symlink: " + error.message());
+    NativeEnvironment environment(fixture.root(), {}, {});
+
+    check_environment_error(
+        [&] { (void)environment.read_text("alias.txt"); },
+        EnvironmentErrorKind::PermissionDenied,
+        "A symlink should be rejected even when it points inside the workspace"
+    );
+}
+
+void test_rejects_symlink_to_outside_workspace()
+{
+    TemporaryWorkspace fixture;
+    const auto outside_file = fixture.base() / "outside.txt";
+    write_fixture_file(outside_file, "protected");
+    std::error_code error;
+    std::filesystem::create_symlink(
+        outside_file,
+        fixture.root() / "escape.txt",
+        error
+    );
+    check(!error, "Unable to create the outside symlink: " + error.message());
+    NativeEnvironment environment(fixture.root(), {}, {});
+
+    check_environment_error(
+        [&] { (void)environment.read_text("escape.txt"); },
+        EnvironmentErrorKind::PermissionDenied,
+        "A symlink to an outside file should be rejected"
+    );
+    check_environment_error(
+        [&] { environment.write_text("escape.txt", "changed", true); },
+        EnvironmentErrorKind::PermissionDenied,
+        "A write through an outside symlink should be rejected"
+    );
+    check(
+        read_fixture_file(outside_file) == "protected",
+        "A rejected symlink write must not modify the outside file"
+    );
+}
+
+void test_rejects_intermediate_symlink_on_read()
+{
+    TemporaryWorkspace fixture;
+    const auto outside_directory = fixture.base() / "outside-directory";
+    std::error_code error;
+    check(
+        std::filesystem::create_directory(outside_directory, error),
+        "Unable to create the outside directory: " + error.message()
+    );
+    write_fixture_file(outside_directory / "file.txt", "protected");
+    std::filesystem::create_directory_symlink(
+        outside_directory,
+        fixture.root() / "linked-directory",
+        error
+    );
+    check(!error, "Unable to create the directory symlink: " + error.message());
+    NativeEnvironment environment(fixture.root(), {}, {});
+
+    check_environment_error(
+        [&] { (void)environment.read_text("linked-directory/file.txt"); },
+        EnvironmentErrorKind::PermissionDenied,
+        "Reading through an intermediate symlink should be rejected"
+    );
+}
+
+void test_rejects_intermediate_symlink_on_write()
+{
+    TemporaryWorkspace fixture;
+    const auto outside_directory = fixture.base() / "outside-directory";
+    std::error_code error;
+    check(
+        std::filesystem::create_directory(outside_directory, error),
+        "Unable to create the outside directory: " + error.message()
+    );
+    const auto outside_file = outside_directory / "file.txt";
+    write_fixture_file(outside_file, "protected");
+    std::filesystem::create_directory_symlink(
+        outside_directory,
+        fixture.root() / "linked-directory",
+        error
+    );
+    check(!error, "Unable to create the directory symlink: " + error.message());
+    NativeEnvironment environment(fixture.root(), {}, {});
+
+    check_environment_error(
+        [&] {
+            environment.write_text(
+                "linked-directory/file.txt",
+                "changed",
+                true
+            );
+        },
+        EnvironmentErrorKind::PermissionDenied,
+        "Writing through an intermediate symlink should be rejected"
+    );
+    check(
+        read_fixture_file(outside_file) == "protected",
+        "A rejected write must not create or modify the outside file"
+    );
+}
+
+void test_runs_allowlisted_executable()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+
+    const ProcessResult result = run_child(
+        environment,
+        {"--child-exit", "0"}
+    );
+    check(
+        result.stop_reason == ProcessStopReason::Exited &&
+            result.exit_code == 0,
+        "An allowlisted executable should run and exit successfully"
+    );
+}
+
+void test_rejects_executable_not_in_allowlist()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {}, {});
+
+    check_environment_error(
+        [&] {
+            (void)run_child(environment, {"--child-exit", "0"});
+        },
+        EnvironmentErrorKind::PermissionDenied,
+        "An executable outside the allowlist should be rejected"
+    );
+}
+
+void test_rejects_invalid_and_missing_executable_paths()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+
+    check_environment_error(
+        [&] {
+            (void)environment.run_process(ProcessRequest{
+                "relative-executable", {}, 1s, 128, 128
+            });
+        },
+        EnvironmentErrorKind::InvalidArgument,
+        "A relative executable path should be rejected"
+    );
+
+    const auto missing_executable = fixture.root() / "not-an-executable";
+    check_environment_error(
+        [&] {
+            (void)environment.run_process(ProcessRequest{
+                missing_executable.string(), {}, 1s, 128, 128
+            });
+        },
+        EnvironmentErrorKind::NotFound,
+        "A nonexistent executable path should report NotFound"
+    );
+}
+
+void test_passes_arguments_without_shell_interpretation()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+    const std::string argument = "literal; $HOME && not-a-command";
+
+    const ProcessResult result = run_child(
+        environment,
+        {"--child-echo-argument", argument}
+    );
+    check(
+        result.exit_code == 0 &&
+            bytes_as_string(result.stdout_bytes) == argument,
+        "An argument containing shell syntax should arrive unchanged as data"
+    );
+}
+
+void test_rejects_nul_in_argument()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+
+    check_environment_error(
+        [&] {
+            (void)run_child(
+                environment,
+                {"--child-echo-argument", std::string("before\0after", 12)}
+            );
+        },
+        EnvironmentErrorKind::InvalidArgument,
+        "An argument containing NUL should be rejected"
+    );
+}
+
+void test_successful_process_reports_exit_code()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+
+    const ProcessResult result = run_child(
+        environment,
+        {"--child-exit", "0"}
+    );
+    check(result.stop_reason == ProcessStopReason::Exited, "Expected Exited");
+    check(result.exit_code == 0, "A successful process should return exit code 0");
+    check(!result.signal_number.has_value(), "An exited process has no signal number");
+    check(!result.truncated, "A process below the output limit is not truncated");
+}
+
+void test_captures_stdout_exactly()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+
+    const ProcessResult result = run_child(environment, {"--child-streams"});
+    check(
+        bytes_as_string(result.stdout_bytes) == "stdout-exact",
+        "stdout should be captured exactly"
+    );
+}
+
+void test_captures_stderr_exactly()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+
+    const ProcessResult result = run_child(environment, {"--child-streams"});
+    check(
+        bytes_as_string(result.stderr_bytes) == "stderr-exact",
+        "stderr should be captured exactly"
+    );
+}
+
+void test_returns_nonzero_exit_code()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+
+    const ProcessResult result = run_child(
+        environment,
+        {"--child-exit", "23"}
+    );
+    check(result.stop_reason == ProcessStopReason::Exited, "Expected Exited");
+    check(result.exit_code == 23, "The non-zero exit code should be preserved");
+}
+
+void test_timeout_reports_forced_stop_without_exit_code()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+
+    const ProcessResult result = run_child(
+        environment,
+        {"--child-sleep"},
+        100ms
+    );
+    check(
+        result.stop_reason == ProcessStopReason::TimedOut,
+        "A process exceeding its timeout should report TimedOut"
+    );
+    check(!result.exit_code.has_value(), "A timed-out process has no exit code");
+    check(!result.truncated, "A timeout alone does not mean output was truncated");
+}
+
+void test_output_limit_reports_truncation_without_exit_code()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+    constexpr std::size_t limit = 64;
+
+    const ProcessResult result = run_child(
+        environment,
+        {"--child-large-stdout"},
+        2s,
+        limit,
+        1024
+    );
+    check(
+        result.stop_reason == ProcessStopReason::OutputLimit,
+        "Output exceeding its limit should report OutputLimit"
+    );
+    check(result.stdout_bytes.size() == limit, "stdout should stop at its byte limit");
+    check(result.truncated, "Output-limit termination should set truncated");
+    check(!result.exit_code.has_value(), "An output-limited process has no exit code");
+}
+
+void test_stdout_limit_is_independent_of_stderr_limit()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+    constexpr std::size_t stdout_limit = 64;
+
+    const ProcessResult result = run_child(
+        environment,
+        {"--child-large-stdout-after-stderr"},
+        2s,
+        stdout_limit,
+        128
+    );
+    check(
+        result.stop_reason == ProcessStopReason::OutputLimit &&
+            result.stdout_bytes.size() == stdout_limit &&
+            bytes_as_string(result.stderr_bytes) == "stderr-before-limit" &&
+            result.truncated,
+        "stdout should be capped independently while stderr remains intact"
+    );
+}
+
+void test_stderr_limit_is_independent_of_stdout_limit()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+    constexpr std::size_t stderr_limit = 64;
+
+    const ProcessResult result = run_child(
+        environment,
+        {"--child-large-stderr-after-stdout"},
+        2s,
+        128,
+        stderr_limit
+    );
+    check(
+        result.stop_reason == ProcessStopReason::OutputLimit &&
+            bytes_as_string(result.stdout_bytes) == "stdout-before-limit" &&
+            result.stderr_bytes.size() == stderr_limit &&
+            result.truncated,
+        "stderr should be capped independently while stdout remains intact"
+    );
+}
+
+void test_signal_result_contains_signal_number()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+
+    const ProcessResult result = run_child(environment, {"--child-signal"});
+    check(
+        result.stop_reason == ProcessStopReason::Signaled,
+        "A process terminated by a signal should report Signaled"
+    );
+    check(!result.exit_code.has_value(), "A signaled process has no exit code");
+    check(
+        result.signal_number == SIGTERM,
+        "The terminating signal number should be preserved"
+    );
+}
+
+void test_passes_only_allowlisted_environment_variables()
+{
+    const char* parent_path = std::getenv("PATH");
+    check(parent_path != nullptr, "PATH must be available to test environment filtering");
+
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(
+        fixture.root(),
+        {test_executable},
+        {"PATH"}
+    );
+    const ProcessResult allowed = run_child(
+        environment,
+        {"--child-environment", "PATH"}
+    );
+    check(
+        bytes_as_string(allowed.stdout_bytes) == parent_path,
+        "An allowlisted variable should be passed with its parent value"
+    );
+
+    NativeEnvironment filtered_environment(
+        fixture.root(),
+        {test_executable},
+        {}
+    );
+    const ProcessResult filtered = run_child(
+        filtered_environment,
+        {"--child-environment", "PATH"}
+    );
+    check(
+        bytes_as_string(filtered.stdout_bytes) == "<missing>",
+        "A variable not in the allowlist must not be passed to the process"
+    );
+}
+
+} // namespace
+
+int main(int argc, char* argv[])
+{
+    if (argc > 1 && std::string_view(argv[1]).starts_with("--child-")) {
+        return child_main(argc, argv);
+    }
+
+    try {
+        test_executable = std::filesystem::canonical(argv[0]);
+    }
+    catch (const std::filesystem::filesystem_error& error) {
+        std::cerr << "Unable to resolve test executable: " << error.what() << '\n';
+        return 1;
+    }
+    if (!std::filesystem::is_regular_file(test_executable)) {
+        std::cerr << "Test executable is not a regular file\n";
+        return 1;
+    }
+
+    run_test("reads text file", test_reads_text_file);
+    run_test("missing text file reports NotFound", test_missing_text_file_reports_not_found);
+    run_test("reads binary bytes unchanged", test_reads_binary_bytes_unchanged);
+    run_test("writes a new file", test_writes_new_file);
+    run_test("rejects overwrite when disabled", test_rejects_overwrite_when_disabled);
+    run_test("overwrites file when enabled", test_overwrites_file_when_enabled);
+    run_test("does not create missing parent directory", test_does_not_create_missing_parent_directory);
+    run_test("invalid UTF-8 fails without returning text", test_invalid_utf8_fails_without_returning_text);
+    run_test("rejects absolute paths", test_rejects_absolute_paths);
+    run_test("rejects parent-directory traversal", test_rejects_parent_directory_traversal);
+    run_test("rejects symlink to workspace file", test_rejects_symlink_to_workspace_file);
+    run_test("rejects symlink to outside workspace", test_rejects_symlink_to_outside_workspace);
+    run_test("rejects intermediate symlink on read", test_rejects_intermediate_symlink_on_read);
+    run_test("rejects intermediate symlink on write", test_rejects_intermediate_symlink_on_write);
+    run_test("runs allowlisted executable", test_runs_allowlisted_executable);
+    run_test("rejects executable outside allowlist", test_rejects_executable_not_in_allowlist);
+    run_test("rejects invalid and missing executable paths", test_rejects_invalid_and_missing_executable_paths);
+    run_test("passes arguments without shell interpretation", test_passes_arguments_without_shell_interpretation);
+    run_test("rejects NUL in argument", test_rejects_nul_in_argument);
+    run_test("successful process reports exit code", test_successful_process_reports_exit_code);
+    run_test("captures stdout exactly", test_captures_stdout_exactly);
+    run_test("captures stderr exactly", test_captures_stderr_exactly);
+    run_test("returns non-zero exit code", test_returns_nonzero_exit_code);
+    run_test("timeout reports forced stop without exit code", test_timeout_reports_forced_stop_without_exit_code);
+    run_test("output limit reports truncation without exit code", test_output_limit_reports_truncation_without_exit_code);
+    run_test("stdout limit is independent of stderr limit", test_stdout_limit_is_independent_of_stderr_limit);
+    run_test("stderr limit is independent of stdout limit", test_stderr_limit_is_independent_of_stdout_limit);
+    run_test("signal result contains signal number", test_signal_result_contains_signal_number);
+    run_test("passes only allowlisted environment variables", test_passes_only_allowlisted_environment_variables);
+
+    std::cout << "\n========== TEST SUMMARY ==========\n";
+    std::cout << "Total tests: " << total_tests << '\n';
+    std::cout << "Passed:      " << total_tests - failed_tests << '\n';
+    std::cout << "Failed:      " << failed_tests << '\n';
+    std::cout << "==================================\n";
+    return failed_tests == 0 ? 0 : 1;
+}
