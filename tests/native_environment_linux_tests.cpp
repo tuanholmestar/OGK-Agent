@@ -531,6 +531,35 @@ void test_rejects_intermediate_symlink_on_write()
     );
 }
 
+void test_rejects_regular_file_as_intermediate_directory()
+{
+    TemporaryWorkspace fixture;
+    const auto intermediate_file = fixture.root() / "regular-file";
+    write_fixture_file(intermediate_file, "protected");
+    NativeEnvironment environment(fixture.root(), {}, {});
+
+    check_environment_error(
+        [&] { (void)environment.read_text("regular-file/child.txt"); },
+        EnvironmentErrorKind::ExecutionFailed,
+        "A regular file used as a parent directory should retain ENOTDIR mapping"
+    );
+    check_environment_error(
+        [&] {
+            environment.write_text(
+                "regular-file/child.txt",
+                "changed",
+                true
+            );
+        },
+        EnvironmentErrorKind::ExecutionFailed,
+        "A non-symlink ENOTDIR on write should not become PermissionDenied"
+    );
+    check(
+        read_fixture_file(intermediate_file) == "protected",
+        "A rejected write must not modify the regular intermediate file"
+    );
+}
+
 void test_runs_allowlisted_executable()
 {
     TemporaryWorkspace fixture;
@@ -844,6 +873,7 @@ int main(int argc, char* argv[])
     run_test("rejects symlink to outside workspace", test_rejects_symlink_to_outside_workspace);
     run_test("rejects intermediate symlink on read", test_rejects_intermediate_symlink_on_read);
     run_test("rejects intermediate symlink on write", test_rejects_intermediate_symlink_on_write);
+    run_test("rejects regular file as intermediate directory", test_rejects_regular_file_as_intermediate_directory);
     run_test("runs allowlisted executable", test_runs_allowlisted_executable);
     run_test("rejects executable outside allowlist", test_rejects_executable_not_in_allowlist);
     run_test("rejects invalid and missing executable paths", test_rejects_invalid_and_missing_executable_paths);

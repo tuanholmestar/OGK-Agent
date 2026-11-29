@@ -232,8 +232,23 @@ private:
         );
         if (next < 0) {
             const int error = errno;
+            EnvironmentErrorKind kind = error_kind_from_errno(error);
+            if (error == ENOTDIR) {
+                struct stat status {};
+                if (
+                    ::fstatat(
+                        current.get(),
+                        name.c_str(),
+                        &status,
+                        AT_SYMLINK_NOFOLLOW
+                    ) == 0 &&
+                    S_ISLNK(status.st_mode)
+                ) {
+                    kind = EnvironmentErrorKind::PermissionDenied;
+                }
+            }
             throw EnvironmentError(
-                error_kind_from_errno(error),
+                kind,
                 "Unable to access path component"
             );
         }
