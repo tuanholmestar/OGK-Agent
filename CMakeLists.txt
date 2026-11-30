@@ -38,6 +38,7 @@ add_library(ogk_agent
     src/llm/llm_errors.cpp
     src/llm/ollama_client.cpp
     src/tools/tool_error.cpp
+    src/tools/tool_policy.cpp
     src/tools/tool_result.cpp
 )
 

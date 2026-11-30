@@ -7,6 +7,7 @@
 #include <ogk/llm/ollama_client.hpp>
 #include <ogk/tools/tool.hpp>
 #include <ogk/tools/tool_error.hpp>
+#include <ogk/tools/tool_policy.hpp>
 #include <ogk/tools/tool_result.hpp>
 
 #include <nlohmann/json.hpp>
@@ -40,6 +41,9 @@ static_assert(noexcept(std::declval<const HttpClientError&>().kind()));
 static_assert(std::is_copy_constructible_v<OllamaClient>);
 static_assert(std::is_abstract_v<Tool>);
 static_assert(std::has_virtual_destructor_v<Tool>);
+static_assert(
+    !noexcept(std::declval<const ToolPolicy&>().is_allowed(string_view{}))
+);
 static_assert(std::is_copy_constructible_v<ToolResult>);
 static_assert(std::is_copy_assignable_v<ToolResult>);
 static_assert(std::is_move_constructible_v<ToolResult>);
@@ -1608,6 +1612,159 @@ int main()
             result.success() &&
                 result.data() == json{{"arguments", arguments}},
             "Tool execute should return ToolResult through the interface"
+        );
+    }, passed, failed);
+
+    run_test("ToolPolicy default denies every tool", []()
+    {
+        const ToolPolicy policy;
+
+        check(
+            !policy.is_allowed("search") &&
+                !policy.is_allowed("calculator"),
+            "An empty default allow list should deny all tools"
+        );
+    }, passed, failed);
+
+    run_test("ToolPolicy allows a listed tool", []()
+    {
+        ToolPolicy policy;
+        policy.set_allowlist({"search"});
+
+        check(
+            policy.is_allowed("search"),
+            "A tool in the allow list should be allowed"
+        );
+    }, passed, failed);
+
+    run_test("ToolPolicy denies a tool missing from allow list", []()
+    {
+        ToolPolicy policy;
+        policy.set_allowlist({"search"});
+
+        check(
+            !policy.is_allowed("calculator"),
+            "A tool outside the allow list should be denied"
+        );
+    }, passed, failed);
+
+    run_test("ToolPolicy deny list overrides allow list", []()
+    {
+        ToolPolicy policy;
+        policy.set_allowlist({"read_file", "write_file"});
+        policy.set_denylist({"read_file"});
+
+        check(
+            !policy.is_allowed("read_file"),
+            "Deny list should override the allow list"
+        );
+        check(
+            policy.is_allowed("write_file"),
+            "Allowed tools absent from deny list should remain allowed"
+        );
+    }, passed, failed);
+
+    run_test("ToolPolicy matches exact case-sensitive names", []()
+    {
+        ToolPolicy policy;
+        policy.set_allowlist({"WebSearch"});
+
+        check(
+            policy.is_allowed("WebSearch") &&
+                !policy.is_allowed("websearch") &&
+                !policy.is_allowed("WebSearchExtra"),
+            "Tool names should match exactly and case-sensitively"
+        );
+    }, passed, failed);
+
+    run_test("ToolPolicy setters replace their lists", []()
+    {
+        ToolPolicy policy;
+        policy.set_allowlist({"first", "second"});
+        policy.set_allowlist({"third"});
+
+        check(
+            !policy.is_allowed("first") &&
+                !policy.is_allowed("second") &&
+                policy.is_allowed("third"),
+            "Setting the allow list should replace its previous contents"
+        );
+
+        policy.set_allowlist({"first", "second", "third"});
+        policy.set_denylist({"first"});
+        policy.set_denylist({"second"});
+
+        check(
+            policy.is_allowed("first") &&
+                !policy.is_allowed("second") &&
+                policy.is_allowed("third"),
+            "Setting the deny list should replace its previous contents"
+        );
+    }, passed, failed);
+
+    run_test("ToolPolicy explicitly empty allow list denies all", []()
+    {
+        ToolPolicy policy;
+        policy.set_allowlist({"search"});
+        policy.set_allowlist({});
+
+        check(
+            !policy.is_allowed("search"),
+            "An explicitly empty allow list should deny all tools"
+        );
+    }, passed, failed);
+
+    run_test("ToolPolicy empty deny list has no effect", []()
+    {
+        ToolPolicy policy;
+        policy.set_allowlist({"search", "calculator"});
+        policy.set_denylist({"search"});
+        policy.set_denylist({});
+
+        check(
+            policy.is_allowed("search") &&
+                policy.is_allowed("calculator"),
+            "An empty deny list should not block allowed tools"
+        );
+    }, passed, failed);
+
+    run_test("ToolPolicy supports multiple names", []()
+    {
+        ToolPolicy policy;
+        policy.set_allowlist({"search", "calculator", "read_file"});
+
+        check(
+            policy.is_allowed("search") &&
+                policy.is_allowed("calculator") &&
+                policy.is_allowed("read_file") &&
+                !policy.is_allowed("write_file"),
+            "Multiple allow-list names should be handled independently"
+        );
+    }, passed, failed);
+
+    run_test("ToolPolicy copies preserve value semantics", []()
+    {
+        ToolPolicy original;
+        original.set_allowlist({"search", "calculator"});
+        original.set_denylist({"calculator"});
+
+        ToolPolicy copied(original);
+        ToolPolicy assigned;
+        assigned = original;
+
+        check(
+            copied.is_allowed("search") &&
+                !copied.is_allowed("calculator") &&
+                assigned.is_allowed("search") &&
+                !assigned.is_allowed("calculator"),
+            "Copied policies should preserve their lists"
+        );
+
+        copied.set_denylist({});
+        check(
+            copied.is_allowed("calculator") &&
+                !original.is_allowed("calculator"),
+            "Updating a copy should not change the original policy"
         );
     }, passed, failed);
 
