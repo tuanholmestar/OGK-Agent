@@ -33,6 +33,8 @@ find_package(CURL REQUIRED)
 # Main library
 add_library(ogk_agent
     src/env/native_environment.cpp
+    src/infrastructure/curl_http_client.cpp
+    src/infrastructure/http_client.cpp
     src/llm/llm_errors.cpp
     src/llm/ollama_client.cpp
 )

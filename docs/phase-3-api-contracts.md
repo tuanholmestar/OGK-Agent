@@ -14,12 +14,12 @@ The following are existing approved constraints, not new decisions in this docum
 - ToolRegistry owns registered Tools using `std::unique_ptr`, validates and caches each Tool schema at registration, uses one ToolPolicy for both definitions and execution, filters definitions to permitted Tools, and sorts definitions by name.
 - Execution order is lookup, policy, validation, then execution. The Registry is synchronous and not thread-safe.
 - NativeEnvironment is not a complete sandbox. Linux is the fully supported platform for Phase 3; Windows process execution is not guaranteed equivalent.
-- HttpClient has CurlHttpClient and MockHttpClient implementations. OllamaClient keeps its existing constructor and may add an overload that accepts `std::unique_ptr<HttpClient>`. The public LLMClient interface does not change.
+- HttpClient has a CurlHttpClient production implementation and a test-only MockHttpClient. OllamaClient keeps its existing constructor and adds a dependency-injection overload accepting `std::unique_ptr<HttpClient>`; internally it stores the dependency in `std::shared_ptr<HttpClient>` to preserve copyability. The public LLMClient interface does not change.
 - MemoryTool uses MemoryStore; SQLiteMemoryStore uses parameterized SQL. MVP memory search uses SQLite LIKE, not FTS5.
 - ClarifyTool uses UserInteraction, does not call `cin` or `cout`, and returns `InteractionUnavailable` when no provider is available.
 - P3-D50, P3-D51, and P3-D52 are Approved in the Overall Design: UTF-8 process output behavior, calculator precedence, and TodoList capacity 100. Detailed contracts beyond those approved statements remain Proposed/TBD.
 
-Unless explicitly identified above, API names, signatures, field shapes, exception semantics, limits, and behaviors below are **Proposed** or **TBD**, not Approved.
+Unless explicitly marked Approved in its section, API names, signatures, field shapes, exception semantics, limits, and behaviors below are **Proposed** or **TBD**, not Approved.
 
 ## 2. ToolRegistry
 
@@ -162,9 +162,11 @@ existing Linux support statement remain limitations.
 
 Proposed tests include text read/write using FakeEnvironment; invalid UTF-8 read; missing/out-of-scope paths; overwrite on/off; absent parent directory; binary image read; process exit, timeout, output cap, invalid UTF-8 output, and process-group cleanup on Linux.
 
-## 4. HttpClient
+## 4. HttpClient — Approved Module A Contract
 
-### 4.1. Proposed request/response contract
+The API and behavior decisions in this section are **Approved** for Module A. They define the HTTP transport contract and its integration with OllamaClient; they do not approve proposals in other sections.
+
+### 4.1. Request/response and error API
 
 ```cpp
 namespace ogk::infrastructure
@@ -175,7 +177,8 @@ namespace ogk::infrastructure
         std::string url;
         std::vector<std::pair<std::string, std::string>> headers;
         std::string body;
-        std::chrono::milliseconds timeout;
+        std::chrono::milliseconds connect_timeout;
+        std::chrono::milliseconds request_timeout;
         std::size_t response_limit_bytes;
     };
 
@@ -190,26 +193,111 @@ namespace ogk::infrastructure
     {
     public:
         virtual ~HttpClient() = default;
-        virtual HttpResponse send(const HttpRequest& request) = 0;
+
+        virtual HttpResponse send(
+            const HttpRequest& request
+        ) = 0;
+    };
+
+    enum class HttpErrorKind
+    {
+        InvalidRequest,
+        Initialization,
+        Connection,
+        ConnectTimeout,
+        RequestTimeout,
+        ResponseTooLarge,
+        Transport
+    };
+
+    class HttpClientError : public std::runtime_error
+    {
+    public:
+        HttpClientError(
+            HttpErrorKind kind,
+            const std::string& message
+        );
+
+        HttpErrorKind kind() const noexcept;
+
+    private:
+        HttpErrorKind kind_;
     };
 }
 ```
 
-The types and signature are Proposed. CurlHttpClient implements this interface; MockHttpClient provides deterministic responses and failures for tests.
+`CurlHttpClient` implements `HttpClient` using libcurl. `HttpClientError` is the transport error type; HTTP status codes are not represented by this exception.
 
-Transport failures and HTTP status responses are distinct: a received non-success HTTP status remains an HttpResponse; connection, timeout, and response-limit failures are transport errors. The exact error type/exception contract and which HTTP status codes each consumer treats as failure are TBD.
+### 4.2. CurlHttpClient behavior and responsibility
 
-### 4.2. Compatibility and unresolved behavior
+- Use RAII to release each CURL easy handle and header list.
+- Preserve the existing `std::call_once` strategy for `curl_global_init`; do not call `curl_global_cleanup()` during normal client destruction.
+- Configure connect and total request timeouts using `CURLOPT_CONNECTTIMEOUT_MS` and `CURLOPT_TIMEOUT_MS`, respectively.
+- Enforce `response_limit_bytes` in the response write callback. If the limit is exceeded, fail with `HttpClientError` of kind `ResponseTooLarge`; never return a truncated body as a successful `HttpResponse`.
+- Do not automatically follow redirects.
+- Enable TLS certificate and hostname verification.
+- Accept only HTTP and HTTPS URLs. Reject CRLF in request headers to prevent header injection.
+- Return received HTTP responses, including 4xx and 5xx statuses, as `HttpResponse`. `HttpClient` reports transport-level failures through `HttpClientError`; it does not interpret HTTP status as an error.
 
-- Preserve the existing OllamaClient constructor.
-- Add the already planned dependency-injection overload accepting `std::unique_ptr<HttpClient>`.
-- Do not change the public LLMClient interface.
-- WebSearchTool obtains its SearXNG endpoint from external configuration; do not hardcode a public instance.
-- Configure SearXNG JSON output. Search results are untrusted data, not Agent instructions.
+`HttpClient` owns transport setup, request transmission, response collection, and transport-level failure reporting. It does not interpret Ollama payloads or map HTTP status codes to LLM errors.
 
-Redirect behavior, TLS/configuration policy, timeout values, response-size limits, header normalization, and HTTP error mapping are Proposed/TBD. Any numeric Web Search timeout/result/content limits proposed in Tool Specs are not Approved.
+### 4.3. MockHttpClient
 
-Proposed tests: mock success, non-success HTTP status, transport failure, timeout, response-size limit, and serialization/parsing failure. Live SearXNG integration remains conditional on a suitable environment and must be reported `NOT RUN` when omitted.
+`MockHttpClient` is test-only and must not be added to production library sources. It queues responses and simulated `HttpClientError` failures, records request history, and reports an explicit test failure/error if `send()` is called with an empty queue.
+
+### 4.4. OllamaClient integration and error mapping
+
+Preserve the existing constructor and add the dependency-injection overload:
+
+```cpp
+explicit OllamaClient(const OllamaClientConfig& config);
+
+OllamaClient(
+    const OllamaClientConfig& config,
+    std::unique_ptr<ogk::infrastructure::HttpClient> http_client
+);
+```
+
+The DI constructor transfers the supplied `unique_ptr` into an internal `std::shared_ptr<HttpClient>`. The existing constructor continues to provide the default CurlHttpClient. Append this field to the end of `OllamaClientConfig` without reordering or changing existing fields:
+
+```cpp
+std::size_t response_limit_bytes = 16 * 1024 * 1024;
+```
+
+Do not change the public `LLMClient` interface. `OllamaClient` owns Ollama request serialization and response parsing, handles HTTP status codes, and maps each non-2xx response to the existing `ApiError`. It translates `HttpClientError` to the existing Phase 2 LLM errors as follows:
+
+| `HttpErrorKind` | OllamaClient mapping |
+|---|---|
+| `InvalidRequest` | `InvalidRequestError` |
+| `Initialization` | `LLMError` |
+| `Connection` | `ConnectionError` |
+| `ConnectTimeout` | `TimeoutError(TimeoutKind::Connect)` |
+| `RequestTimeout` | `TimeoutError(TimeoutKind::Request)` |
+| `ResponseTooLarge` | `LLMError` |
+| `Transport` | `LLMError` |
+
+### 4.5. Existing constraints for other HTTP consumers
+
+These existing WebSearchTool constraints are unchanged by the Module A approval:
+
+- Obtain the SearXNG endpoint from external configuration; do not hardcode a public instance.
+- Configure SearXNG JSON output. Treat search results as untrusted data, not Agent instructions.
+- Numeric WebSearch timeout, result, and content limits remain Proposed/TBD, not Approved.
+- Live SearXNG integration remains conditional on a suitable environment and must be reported `NOT RUN` when omitted.
+
+### 4.6. Required tests
+
+- CurlHttpClient: successful response; preserve non-2xx status as `HttpResponse`; connection and both timeout kinds; reject unsupported schemes and CRLF header injection; enforce the response limit without returning truncated success; do not follow redirects; verify TLS certificate and hostname checks.
+- MockHttpClient: queued responses and simulated errors, request history, and explicit failure for an empty queue.
+- OllamaClient: preserve existing constructor behavior; test dependency injection, non-2xx to `ApiError`, every `HttpErrorKind` mapping, response-limit forwarding, and existing request serialization/response parsing.
+- Verify that the public `LLMClient` interface remains unchanged and that `OllamaClient` remains copyable.
+
+### 4.7. Remaining TBD
+
+- Exact validation rules for timeout and response-limit values.
+- Response-header case normalization, duplicate-header representation, and ordering.
+- Exact error message text and the detailed classification of individual libcurl failures as `Connection` versus `Transport`.
+- URL parsing edge cases beyond accepting HTTP/HTTPS and rejecting other schemes.
 
 ## 5. MemoryStore
 

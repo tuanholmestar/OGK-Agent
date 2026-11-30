@@ -1,18 +1,29 @@
 
 #include "support/fake_environment.hpp"
 
+#include <ogk/infrastructure/http_client.hpp>
 #include <ogk/llm/llm_errors.hpp>
 #include <ogk/llm/ollama_client.hpp>
 
+#include <array>
+#include <chrono>
 #include <functional>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
+#include <utility>
 
 using namespace ogk::llm;
+using namespace ogk::infrastructure;
 using namespace ogk::env;
 using namespace ogk::env::testing;
 using namespace std;
+
+static_assert(std::is_base_of_v<std::runtime_error, HttpClientError>);
+static_assert(std::is_abstract_v<HttpClient>);
+static_assert(std::has_virtual_destructor_v<HttpClient>);
+static_assert(noexcept(std::declval<const HttpClientError&>().kind()));
 
 
 // Kiểm tra một điều kiện.
@@ -88,6 +99,18 @@ void run_test(
         ++failed;
     }
 }
+
+class FakeHttpClient final : public HttpClient {
+public:
+    HttpResponse send(const HttpRequest& request) override
+    {
+        return {
+            200,
+            request.headers,
+            request.body
+        };
+    }
+};
 
 
 int main()
@@ -605,6 +628,127 @@ int main()
             },
             EnvironmentErrorKind::ExecutionFailed,
             "Unconfigured process should report ExecutionFailed"
+        );
+    }, passed, failed);
+
+
+    // Test 28: HttpClientError preserves every error kind and message.
+    run_test("HttpClientError kinds and messages", []()
+    {
+        const array<HttpErrorKind, 7> kinds{
+            HttpErrorKind::InvalidRequest,
+            HttpErrorKind::Initialization,
+            HttpErrorKind::Connection,
+            HttpErrorKind::ConnectTimeout,
+            HttpErrorKind::RequestTimeout,
+            HttpErrorKind::ResponseTooLarge,
+            HttpErrorKind::Transport
+        };
+
+        for (const HttpErrorKind kind : kinds) {
+            HttpClientError error(kind, "HTTP client failure");
+
+            check(
+                error.kind() == kind,
+                "HttpClientError should preserve its kind"
+            );
+
+            check(
+                string(error.what()) == "HTTP client failure",
+                "HttpClientError should preserve its message"
+            );
+        }
+    }, passed, failed);
+
+
+    // Test 29: HTTP request and response models preserve their values.
+    run_test("HTTP models preserve values", []()
+    {
+        const HttpRequest request{
+            "POST",
+            "https://example.test/api",
+            {{"Content-Type", "application/json"}},
+            "{\"prompt\":\"hello\"}",
+            chrono::milliseconds(750),
+            chrono::milliseconds(5000),
+            16384
+        };
+
+        check(request.method == "POST", "Incorrect HTTP method");
+        check(
+            request.url == "https://example.test/api",
+            "Incorrect request URL"
+        );
+        check(
+            request.headers ==
+                vector<pair<string, string>>{
+                    {"Content-Type", "application/json"}
+                },
+            "Incorrect request headers"
+        );
+        check(
+            request.body == "{\"prompt\":\"hello\"}",
+            "Incorrect request body"
+        );
+        check(
+            request.connect_timeout == chrono::milliseconds(750),
+            "Incorrect connect timeout"
+        );
+        check(
+            request.request_timeout == chrono::milliseconds(5000),
+            "Incorrect request timeout"
+        );
+        check(
+            request.response_limit_bytes == 16384,
+            "Incorrect response limit"
+        );
+
+        const HttpResponse response{
+            201,
+            {{"Content-Type", "application/json"}},
+            "{\"accepted\":true}"
+        };
+
+        check(response.status_code == 201, "Incorrect response status");
+        check(
+            response.headers ==
+                vector<pair<string, string>>{
+                    {"Content-Type", "application/json"}
+                },
+            "Incorrect response headers"
+        );
+        check(
+            response.body == "{\"accepted\":true}",
+            "Incorrect response body"
+        );
+    }, passed, failed);
+
+
+    // Test 30: HttpClient can be implemented and called polymorphically.
+    run_test("HttpClient fake implementation", []()
+    {
+        FakeHttpClient fake_client;
+        HttpClient& client = fake_client;
+
+        const HttpRequest request{
+            "POST",
+            "http://localhost/test",
+            {{"X-Test", "value"}},
+            "request body",
+            chrono::milliseconds(100),
+            chrono::milliseconds(500),
+            1024
+        };
+        const HttpResponse response = client.send(request);
+
+        check(response.status_code == 200, "Incorrect fake status");
+        check(
+            response.headers == request.headers,
+            "Fake should return request headers"
+        );
+        check(
+            response.body == request.body,
+            "Fake should return request body"
         );
     }, passed, failed);
 

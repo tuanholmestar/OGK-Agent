@@ -802,7 +802,8 @@ Kết quả đối chiếu register lịch sử là **Unavailable — No histori
 |---|---|---|
 | Error mapping khi TodoList đạt capacity 100 và hành vi không thay đổi trạng thái khi add thất bại | Proposed | Thiết kế |
 | Chi tiết API, JSON Schema, output, error mapping và test contract cho từng Tool | Proposed | Thiết kế |
-| Các API contract cụ thể cho ToolRegistry, Environment, HttpClient, MemoryStore và UserInteraction | Proposed | Thiết kế |
+| HttpClient API contract và Module A behavior theo Section 4 của `phase-3-api-contracts.md` | Approved | Chủ dự án |
+| Các API contract cụ thể cho ToolRegistry, Environment, MemoryStore và UserInteraction | Proposed | Thiết kế |
 | ID generation/reuse policy của TodoList | Proposed | Thiết kế |
 | Các chi tiết chưa được quyết định trong phase-3-tool-specs.md và phase-3-api-contracts.md (nội dung cụ thể còn chưa xác định được ghi TBD) | Proposed | Thiết kế |
 

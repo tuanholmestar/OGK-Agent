@@ -1,4 +1,5 @@
 
+#include <ogk/infrastructure/curl_http_client.hpp>
 #include <ogk/llm/ollama_client.hpp>
 #include <ogk/llm/chat_request.hpp>
 #include <ogk/llm/chat_response.hpp>
@@ -6,6 +7,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <chrono>
+#include <cstddef>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
@@ -13,9 +16,11 @@
 #include <stdexcept>
 #include <string>
 #include <variant>
+#include <vector>
 
 
 using namespace ogk::llm;
+using namespace ogk::infrastructure;
 using json = nlohmann::json;
 
 namespace {
@@ -80,6 +85,50 @@ std::string get_response_text(const ChatResponse& response)
     }
 
     return "";
+}
+
+HttpRequest create_http_request(
+    const json& body,
+    std::size_t response_limit_bytes = 16 * 1024 * 1024,
+    std::chrono::milliseconds request_timeout =
+        std::chrono::milliseconds(5000)
+)
+{
+    const char* base_url = std::getenv("OGK_TEST_BASE_URL");
+
+    return {
+        "POST",
+        std::string(
+            base_url ? base_url : "http://127.0.0.1:8000"
+        ) + "/api/chat",
+        {{"Content-Type", "application/json"}},
+        body.dump(),
+        std::chrono::milliseconds(2000),
+        request_timeout,
+        response_limit_bytes
+    };
+}
+
+void check_http_error(
+    const HttpRequest& request,
+    HttpErrorKind expected_kind
+)
+{
+    CurlHttpClient client;
+    bool caught_error = false;
+
+    try {
+        (void)client.send(request);
+    }
+    catch (const HttpClientError& error) {
+        caught_error = true;
+        check(
+            error.kind() == expected_kind,
+            "Unexpected HttpClientError kind"
+        );
+    }
+
+    check(caught_error, "Expected HttpClientError");
 }
 
 
@@ -453,6 +502,165 @@ void test_request_timeout()
     );
 }
 
+void test_curl_http_client_response()
+{
+    CurlHttpClient client;
+    const HttpResponse response = client.send(
+        create_http_request({
+            {"model", "mock-model"},
+            {"messages", json::array()}
+        })
+    );
+
+    check(response.status_code == 200, "Expected HTTP 200 response");
+    check(
+        response.body.find("Hello from Mock Ollama Server!") !=
+            std::string::npos,
+        "Response body should be preserved"
+    );
+
+    bool found_content_type = false;
+    for (const auto& [name, value] : response.headers) {
+        if (name == "Content-Type" && value == "application/json") {
+            found_content_type = true;
+        }
+    }
+
+    check(found_content_type, "Response headers should be captured");
+}
+
+void test_curl_http_client_status_errors_are_responses()
+{
+    CurlHttpClient client;
+    const HttpResponse response = client.send(
+        create_http_request({
+            {"model", "mock-http-error"},
+            {"messages", json::array()}
+        })
+    );
+
+    check(response.status_code == 500, "HTTP 500 should remain a response");
+    check(
+        response.body.find("Internal Server Error") != std::string::npos,
+        "HTTP error response body should be preserved"
+    );
+
+    HttpRequest bad_json_request = create_http_request(json::object());
+    bad_json_request.body = "not-json";
+    const HttpResponse bad_request = client.send(bad_json_request);
+
+    check(bad_request.status_code == 400, "HTTP 400 should remain a response");
+}
+
+void test_curl_http_client_preserves_duplicate_headers()
+{
+    CurlHttpClient client;
+    const HttpResponse response = client.send(
+        create_http_request({
+            {"model", "mock-duplicate-headers"},
+            {"messages", json::array()}
+        })
+    );
+
+    std::vector<std::string> duplicate_values;
+    for (const auto& [name, value] : response.headers) {
+        if (name == "X-Duplicate") {
+            duplicate_values.push_back(value);
+        }
+    }
+
+    check(
+        duplicate_values == std::vector<std::string>{"first", "second"},
+        "Duplicate response headers should preserve order and values"
+    );
+}
+
+void test_curl_http_client_does_not_follow_redirects()
+{
+    CurlHttpClient client;
+    const HttpResponse response = client.send(
+        create_http_request({
+            {"model", "mock-redirect"},
+            {"messages", json::array()}
+        })
+    );
+
+    check(response.status_code == 302, "Redirect should not be followed");
+}
+
+void test_curl_http_client_rejects_invalid_requests()
+{
+    HttpRequest request = create_http_request(json::object());
+    request.url = "ftp://127.0.0.1:8000/api/chat";
+    check_http_error(request, HttpErrorKind::InvalidRequest);
+
+    request = create_http_request(json::object());
+    request.method.clear();
+    check_http_error(request, HttpErrorKind::InvalidRequest);
+
+    request = create_http_request(json::object());
+    request.headers = {{"X-Test", "safe\r\nInjected: yes"}};
+    check_http_error(request, HttpErrorKind::InvalidRequest);
+}
+
+void test_curl_http_client_enforces_response_limit()
+{
+    CurlHttpClient client;
+    const HttpRequest oversized_response_request = create_http_request(
+        {
+            {"model", "mock-echo-request"},
+            {"payload", std::string(8192, 'x')}
+        },
+        128
+    );
+
+    bool caught_error = false;
+    try {
+        (void)client.send(oversized_response_request);
+    }
+    catch (const HttpClientError& error) {
+        caught_error = true;
+        check(
+            error.kind() == HttpErrorKind::ResponseTooLarge,
+            "Oversized response should report ResponseTooLarge"
+        );
+    }
+    check(caught_error, "Oversized response must not return success");
+
+    const HttpRequest zero_limit_request = create_http_request(
+        {
+            {"model", "mock-model"},
+            {"messages", json::array()}
+        },
+        0
+    );
+    check_http_error(zero_limit_request, HttpErrorKind::ResponseTooLarge);
+}
+
+void test_curl_http_client_connection_error()
+{
+    HttpRequest request = create_http_request(json::object());
+    request.url = "http://127.0.0.1:1/api/chat";
+    request.connect_timeout = std::chrono::milliseconds(500);
+    request.request_timeout = std::chrono::milliseconds(1000);
+
+    check_http_error(request, HttpErrorKind::Connection);
+}
+
+void test_curl_http_client_request_timeout()
+{
+    HttpRequest request = create_http_request(
+        {
+            {"model", "mock-slow-response"},
+            {"messages", json::array()}
+        },
+        1024,
+        std::chrono::milliseconds(250)
+    );
+
+    check_http_error(request, HttpErrorKind::RequestTimeout);
+}
+
 } // namespace
 
 
@@ -489,8 +697,48 @@ int main()
     );
 
     run_test(
+        "CurlHttpClient response and headers",
+        test_curl_http_client_response
+    );
+
+    run_test(
+        "CurlHttpClient keeps HTTP error statuses",
+        test_curl_http_client_status_errors_are_responses
+    );
+
+    run_test(
+        "CurlHttpClient preserves duplicate headers",
+        test_curl_http_client_preserves_duplicate_headers
+    );
+
+    run_test(
+        "CurlHttpClient does not follow redirects",
+        test_curl_http_client_does_not_follow_redirects
+    );
+
+    run_test(
+        "CurlHttpClient rejects invalid requests",
+        test_curl_http_client_rejects_invalid_requests
+    );
+
+    run_test(
+        "CurlHttpClient enforces response limit",
+        test_curl_http_client_enforces_response_limit
+    );
+
+    run_test(
+        "CurlHttpClient connection error",
+        test_curl_http_client_connection_error
+    );
+
+    run_test(
         "OllamaClient request timeout",
         test_request_timeout
+    );
+
+    run_test(
+        "CurlHttpClient request timeout",
+        test_curl_http_client_request_timeout
     );
 
     std::cout << "\n========== TEST SUMMARY ==========\n";
