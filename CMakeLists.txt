@@ -37,6 +37,8 @@ add_library(ogk_agent
     src/infrastructure/http_client.cpp
     src/llm/llm_errors.cpp
     src/llm/ollama_client.cpp
+    src/tools/tool_error.cpp
+    src/tools/tool_result.cpp
 )
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

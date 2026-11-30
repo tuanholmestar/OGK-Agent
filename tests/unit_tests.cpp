@@ -5,6 +5,9 @@
 #include <ogk/infrastructure/http_client.hpp>
 #include <ogk/llm/llm_errors.hpp>
 #include <ogk/llm/ollama_client.hpp>
+#include <ogk/tools/tool.hpp>
+#include <ogk/tools/tool_error.hpp>
+#include <ogk/tools/tool_result.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -25,6 +28,7 @@ using namespace ogk::llm;
 using namespace ogk::infrastructure;
 using namespace ogk::env;
 using namespace ogk::env::testing;
+using namespace ogk::tools;
 using ogk::infrastructure::testing::MockHttpClient;
 using namespace std;
 using json = nlohmann::json;
@@ -34,6 +38,19 @@ static_assert(std::is_abstract_v<HttpClient>);
 static_assert(std::has_virtual_destructor_v<HttpClient>);
 static_assert(noexcept(std::declval<const HttpClientError&>().kind()));
 static_assert(std::is_copy_constructible_v<OllamaClient>);
+static_assert(std::is_abstract_v<Tool>);
+static_assert(std::has_virtual_destructor_v<Tool>);
+static_assert(std::is_copy_constructible_v<ToolResult>);
+static_assert(std::is_copy_assignable_v<ToolResult>);
+static_assert(std::is_move_constructible_v<ToolResult>);
+static_assert(std::is_move_assignable_v<ToolResult>);
+static_assert(
+    !std::is_constructible_v<
+        ToolResult,
+        json,
+        optional<ErrorInfo>
+    >
+);
 
 
 // Kiểm tra một điều kiện.
@@ -119,6 +136,29 @@ public:
             request.headers,
             request.body
         };
+    }
+};
+
+class FakeTool final : public Tool {
+public:
+    string_view name() const noexcept override
+    {
+        return "fake_tool";
+    }
+
+    string description() const override
+    {
+        return "A tool used to test the Tool interface";
+    }
+
+    json parameters() const override
+    {
+        return {{"type", "object"}};
+    }
+
+    ToolResult execute(const json& arguments) override
+    {
+        return ToolResult::make_success({{"arguments", arguments}});
     }
 };
 
@@ -1291,6 +1331,284 @@ int main()
                 "Unrepresentable millisecond timeout should be rejected"
             );
         }
+    }, passed, failed);
+
+    run_test("ErrorCode values and stable strings", []()
+    {
+        const array<pair<ErrorCode, string_view>, 8> mappings{{
+            {ErrorCode::InvalidArguments, "INVALID_ARGUMENTS"},
+            {ErrorCode::PermissionDenied, "PERMISSION_DENIED"},
+            {ErrorCode::ResourceNotFound, "RESOURCE_NOT_FOUND"},
+            {ErrorCode::ResourceUnavailable, "RESOURCE_UNAVAILABLE"},
+            {ErrorCode::ExecutionFailed, "EXECUTION_FAILED"},
+            {ErrorCode::Timeout, "TIMEOUT"},
+            {ErrorCode::InternalError, "INTERNAL_ERROR"},
+            {ErrorCode::InteractionUnavailable, "INTERACTION_UNAVAILABLE"}
+        }};
+
+        for (const auto& [code, expected] : mappings) {
+            check(
+                to_string(code) == expected,
+                "ErrorCode should map to its stable string"
+            );
+        }
+    }, passed, failed);
+
+    run_test("ErrorCode invalid value fallback", []()
+    {
+        check(
+            to_string(static_cast<ErrorCode>(255)) == "UNKNOWN_ERROR_CODE",
+            "Invalid ErrorCode should use the specified fallback"
+        );
+    }, passed, failed);
+
+    run_test("ErrorInfo preserves all fields", []()
+    {
+        const ErrorInfo error{
+            ErrorCode::InvalidArguments,
+            "Invalid query",
+            optional<string>("/query")
+        };
+
+        check(
+            error.code == ErrorCode::InvalidArguments,
+            "ErrorInfo should preserve its code"
+        );
+        check(
+            error.message == "Invalid query",
+            "ErrorInfo should preserve its message"
+        );
+        check(
+            error.field_path == optional<string>("/query"),
+            "ErrorInfo should preserve its field path"
+        );
+    }, passed, failed);
+
+    run_test("ErrorInfo supports no field path", []()
+    {
+        const ErrorInfo error{
+            ErrorCode::ExecutionFailed,
+            "Execution failed",
+            nullopt
+        };
+
+        check(
+            !error.field_path.has_value(),
+            "ErrorInfo should preserve a nullopt field path"
+        );
+    }, passed, failed);
+
+    run_test("ToolResult default success", []()
+    {
+        const ToolResult result = ToolResult::make_success();
+
+        check(result.success(), "Default result should be successful");
+        check(
+            result.data().is_object() && result.data().empty(),
+            "Default success data should be an empty object"
+        );
+        check(
+            !result.error().has_value(),
+            "Successful result should not contain ErrorInfo"
+        );
+    }, passed, failed);
+
+    run_test("ToolResult success with object data", []()
+    {
+        const json data{{"count", 3}, {"name", "sample"}};
+        const ToolResult result = ToolResult::make_success(data);
+
+        check(result.success(), "Object payload should be successful");
+        check(
+            result.data() == data,
+            "Success result should preserve its object payload"
+        );
+        check(
+            result.data().is_object() && !result.error().has_value(),
+            "Success result should satisfy its invariant"
+        );
+    }, passed, failed);
+
+    run_test("ToolResult success with empty object", []()
+    {
+        const ToolResult result = ToolResult::make_success(json::object());
+
+        check(
+            result.success() && result.data() == json::object(),
+            "An explicit empty object should be accepted"
+        );
+    }, passed, failed);
+
+    run_test("ToolResult rejects non-object success data", []()
+    {
+        const array<json, 5> invalid_payloads{
+            json(nullptr),
+            json::array({1, 2}),
+            json("text"),
+            json(42),
+            json(true)
+        };
+
+        for (const json& payload : invalid_payloads) {
+            bool caught_invalid_argument = false;
+            try {
+                (void)ToolResult::make_success(payload);
+            }
+            catch (const invalid_argument&) {
+                caught_invalid_argument = true;
+            }
+            check(
+                caught_invalid_argument,
+                "Non-object success payload should throw invalid_argument"
+            );
+        }
+    }, passed, failed);
+
+    run_test("ToolResult error factory accepts ErrorInfo", []()
+    {
+        const ErrorInfo error{
+            ErrorCode::ResourceNotFound,
+            "File was not found",
+            optional<string>("/path")
+        };
+        const ToolResult result = ToolResult::make_error(error);
+
+        check(!result.success(), "Error result should not be successful");
+        check(result.data().is_null(), "Error data should be JSON null");
+        check(result.error().has_value(), "ErrorInfo should be present");
+        check(
+            result.error()->code == error.code &&
+                result.error()->message == error.message &&
+                result.error()->field_path == error.field_path,
+            "Error factory should preserve ErrorInfo"
+        );
+    }, passed, failed);
+
+    run_test("ToolResult error factory accepts code and message", []()
+    {
+        const ToolResult result = ToolResult::make_error(
+            ErrorCode::Timeout,
+            "Operation timed out"
+        );
+
+        check(!result.success(), "Error result should report failure");
+        check(result.data().is_null(), "Error data should be JSON null");
+        check(
+            result.error().has_value() &&
+                result.error()->code == ErrorCode::Timeout &&
+                result.error()->message == "Operation timed out" &&
+                !result.error()->field_path.has_value(),
+            "Code/message factory should initialize ErrorInfo correctly"
+        );
+    }, passed, failed);
+
+    run_test("ToolResult error factory preserves field path", []()
+    {
+        const ToolResult result = ToolResult::make_error(
+            ErrorCode::InvalidArguments,
+            "Invalid option",
+            "/options/1"
+        );
+
+        check(
+            result.error().has_value() &&
+                result.error()->field_path == optional<string>("/options/1"),
+            "Error factory should preserve the optional field path"
+        );
+    }, passed, failed);
+
+    run_test("ToolResult success and error invariants", []()
+    {
+        const ToolResult success = ToolResult::make_success({{"ok", true}});
+        const ToolResult error = ToolResult::make_error(
+            ErrorCode::InternalError,
+            "Unexpected failure"
+        );
+
+        check(
+            success.success() &&
+                success.data().is_object() &&
+                !success.error().has_value(),
+            "Success state should have object data and no ErrorInfo"
+        );
+        check(
+            !error.success() &&
+                error.data().is_null() &&
+                error.error().has_value(),
+            "Error state should have null data and ErrorInfo"
+        );
+    }, passed, failed);
+
+    run_test("ToolResult copy construction and assignment", []()
+    {
+        const ToolResult original =
+            ToolResult::make_success({{"value", 7}});
+        const ToolResult copied(original);
+        ToolResult assigned = ToolResult::make_error(
+            ErrorCode::ExecutionFailed,
+            "replaced"
+        );
+        assigned = original;
+
+        check(
+            copied.success() && copied.data() == original.data(),
+            "Copy constructor should preserve ToolResult"
+        );
+        check(
+            assigned.success() && assigned.data() == original.data(),
+            "Copy assignment should preserve ToolResult"
+        );
+    }, passed, failed);
+
+    run_test("ToolResult move construction and assignment", []()
+    {
+        ToolResult source = ToolResult::make_error(
+            ErrorCode::PermissionDenied,
+            "Permission denied",
+            "/resource"
+        );
+        ToolResult moved(std::move(source));
+
+        ToolResult move_assigned =
+            ToolResult::make_success({{"temporary", true}});
+        move_assigned = std::move(moved);
+
+        check(
+            !move_assigned.success() &&
+                move_assigned.data().is_null() &&
+                move_assigned.error().has_value() &&
+                move_assigned.error()->code == ErrorCode::PermissionDenied &&
+                move_assigned.error()->message == "Permission denied" &&
+                move_assigned.error()->field_path == optional<string>("/resource"),
+            "Move operations should preserve ToolResult state"
+        );
+    }, passed, failed);
+
+    run_test("Tool interface dispatches through base reference", []()
+    {
+        FakeTool fake_tool;
+        Tool& tool = fake_tool;
+        const json arguments{{"input", "value"}};
+
+        check(
+            tool.name() == "fake_tool",
+            "Tool name should dispatch through the interface"
+        );
+        check(
+            tool.description() == "A tool used to test the Tool interface",
+            "Tool description should dispatch through the interface"
+        );
+        check(
+            tool.parameters() == json{{"type", "object"}},
+            "Tool parameters should dispatch through the interface"
+        );
+
+        const ToolResult result = tool.execute(arguments);
+        check(
+            result.success() &&
+                result.data() == json{{"arguments", arguments}},
+            "Tool execute should return ToolResult through the interface"
+        );
     }, passed, failed);
 
     cout << "\n========== TEST SUMMARY ==========\n";
