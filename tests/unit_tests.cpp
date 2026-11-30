@@ -7,8 +7,10 @@
 #include <ogk/llm/ollama_client.hpp>
 #include <ogk/tools/tool.hpp>
 #include <ogk/tools/tool_error.hpp>
+#include <ogk/tools/json_schema_validator.hpp>
 #include <ogk/tools/tool_policy.hpp>
 #include <ogk/tools/tool_result.hpp>
+#include <ogk/tools/tool_errors.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -35,6 +37,7 @@ using namespace std;
 using json = nlohmann::json;
 
 static_assert(std::is_base_of_v<std::runtime_error, HttpClientError>);
+static_assert(std::is_base_of_v<std::runtime_error, ToolConfigError>);
 static_assert(std::is_abstract_v<HttpClient>);
 static_assert(std::has_virtual_destructor_v<HttpClient>);
 static_assert(noexcept(std::declval<const HttpClientError&>().kind()));
@@ -106,6 +109,54 @@ void check_environment_error(
     }
 
     check(caught, message);
+}
+
+
+void check_tool_config_error(
+    const function<void()>& action,
+    const string& message
+)
+{
+    bool caught = false;
+    try {
+        action();
+    }
+    catch (const ToolConfigError&) {
+        caught = true;
+    }
+    check(caught, message);
+}
+
+
+string invalid_utf8_bytes()
+{
+    return string{
+        static_cast<char>(0xc0),
+        static_cast<char>(0xaf)
+    };
+}
+
+
+json nested_object_at_depth(size_t terminal_depth)
+{
+    json value = "leaf";
+    for (size_t depth = 0; depth < terminal_depth; ++depth) {
+        value = json{{"x", std::move(value)}};
+    }
+    return value;
+}
+
+
+json schema_with_actual_depth(size_t target_depth)
+{
+    json nested = json::object();
+    for (size_t depth = target_depth; depth > 2; --depth) {
+        nested = json{{"x", std::move(nested)}};
+    }
+    return {
+        {"type", "object"},
+        {"enum", json::array({std::move(nested)})}
+    };
 }
 
 
@@ -1765,6 +1816,1032 @@ int main()
             copied.is_allowed("calculator") &&
                 !original.is_allowed("calculator"),
             "Updating a copy should not change the original policy"
+        );
+    }, passed, failed);
+
+    run_test("JS-T01 object validates successfully", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "object"},
+            {"properties", {{"name", {{"type", "string"}}}}},
+            {"required", json::array({"name"})}
+        };
+        validator.validate_schema(schema);
+
+        const auto error = validator.validate({{"name", "Ada"}}, schema);
+        check(!error.has_value(), "Valid object should pass validation");
+    }, passed, failed);
+
+    run_test("JS-T02 string type validates", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{{"type", "string"}};
+        validator.validate_schema(schema);
+        check(
+            !validator.validate("text", schema).has_value(),
+            "String should match string type"
+        );
+    }, passed, failed);
+
+    run_test("JS-T03 integer type validates", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{{"type", "integer"}};
+        validator.validate_schema(schema);
+        check(
+            !validator.validate(json(int64_t{5}), schema).has_value(),
+            "Signed integer should match integer type"
+        );
+    }, passed, failed);
+
+    run_test("JS-T04 integer rejects floating-point 5.0", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{{"type", "integer"}};
+        validator.validate_schema(schema);
+        const auto error = validator.validate(json(5.0), schema);
+        check(
+            error.has_value() && error->field_path.empty(),
+            "Floating-point value should not match integer type"
+        );
+    }, passed, failed);
+
+    run_test("JS-T05 number accepts integers and floats, not booleans", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{{"type", "number"}};
+        validator.validate_schema(schema);
+        check(
+            !validator.validate(json(int64_t{5}), schema).has_value() &&
+                !validator.validate(json(5.0), schema).has_value(),
+            "Number should accept integer and floating-point values"
+        );
+        check(
+            validator.validate(json(true), schema).has_value(),
+            "Boolean must not be treated as a number"
+        );
+    }, passed, failed);
+
+    run_test("JS-T06 boolean and null types validate", []()
+    {
+        JsonSchemaValidator validator;
+        const json boolean_schema{{"type", "boolean"}};
+        const json null_schema{{"type", "null"}};
+        validator.validate_schema(boolean_schema);
+        validator.validate_schema(null_schema);
+
+        check(
+            !validator.validate(true, boolean_schema).has_value() &&
+                !validator.validate(nullptr, null_schema).has_value(),
+            "Boolean and null should match their declared types"
+        );
+    }, passed, failed);
+
+    run_test("JS-T07 missing required property has its pointer", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "object"},
+            {"properties", {{"name", {{"type", "string"}}}}},
+            {"required", json::array({"name"})}
+        };
+        validator.validate_schema(schema);
+        const auto error = validator.validate(json::object(), schema);
+
+        check(
+            error.has_value() &&
+                error->field_path == "/name" &&
+                error->message.find("name") != string::npos,
+            "Missing required property should identify its name and pointer"
+        );
+    }, passed, failed);
+
+    run_test("JS-T08 duplicate required names reject schema", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "object"},
+            {"properties", {{"name", {{"type", "string"}}}}},
+            {"required", json::array({"name", "name"})}
+        };
+        check_tool_config_error(
+            [&] { validator.validate_schema(schema); },
+            "Duplicate required names should reject the schema"
+        );
+    }, passed, failed);
+
+    run_test("JS-T09 required entries must be strings", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "object"},
+            {"properties", json::object()},
+            {"required", json::array({1})}
+        };
+        check_tool_config_error(
+            [&] { validator.validate_schema(schema); },
+            "Non-string required entries should reject the schema"
+        );
+    }, passed, failed);
+
+    run_test("JS-T10 required names must be declared", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "object"},
+            {"properties", json::object()},
+            {"required", json::array({"missing"})},
+            {"additionalProperties", true}
+        };
+        check_tool_config_error(
+            [&] { validator.validate_schema(schema); },
+            "Undeclared required name should reject the schema"
+        );
+    }, passed, failed);
+
+    run_test("JS-T11 empty required array is valid", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "object"},
+            {"properties", json::object()},
+            {"required", json::array()}
+        };
+        validator.validate_schema(schema);
+        check(
+            !validator.validate(json::object(), schema).has_value(),
+            "An empty required array should be accepted"
+        );
+    }, passed, failed);
+
+    run_test("JS-T12 additionalProperties false rejects undeclared keys", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "object"},
+            {"properties", {{"known", {{"type", "string"}}}}},
+            {"additionalProperties", false}
+        };
+        validator.validate_schema(schema);
+        const auto error = validator.validate({{"extra", 1}}, schema);
+        check(
+            error.has_value() && error->field_path == "/extra",
+            "Undeclared property should be rejected at its pointer"
+        );
+    }, passed, failed);
+
+    run_test("JS-T13 additionalProperties true accepts undeclared keys", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "object"},
+            {"properties", {{"known", {{"type", "string"}}}}},
+            {"additionalProperties", true}
+        };
+        validator.validate_schema(schema);
+        check(
+            !validator.validate(
+                {{"extra", json::array({1, "value"})}},
+                schema
+            ).has_value(),
+            "Additional keys should be accepted by default when enabled"
+        );
+    }, passed, failed);
+
+    run_test("JS-T14 additionalProperties must be boolean", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "object"},
+            {"additionalProperties", json::object()}
+        };
+        check_tool_config_error(
+            [&] { validator.validate_schema(schema); },
+            "Non-boolean additionalProperties should reject the schema"
+        );
+    }, passed, failed);
+
+    run_test("JS-T15 unconstrained object values are traversed", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "object"},
+            {"additionalProperties", true}
+        };
+        validator.validate_schema(schema);
+        const json arguments{
+            {"nested", {{"items", json::array({1, {{"leaf", "ok"}}})}}}
+        };
+        check(
+            !validator.validate(arguments, schema).has_value(),
+            "Unconstrained nested values should be accepted and traversed"
+        );
+    }, passed, failed);
+
+    run_test("JS-T16 additionalProperties false permits only empty objects", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "object"},
+            {"additionalProperties", false}
+        };
+        validator.validate_schema(schema);
+        check(
+            !validator.validate(json::object(), schema).has_value() &&
+                validator.validate({{"extra", true}}, schema).has_value(),
+            "Without properties, false should permit only an empty object"
+        );
+    }, passed, failed);
+
+    run_test("JS-T17 array items validate", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "array"},
+            {"items", {{"type", "string"}}},
+            {"maxItems", 3}
+        };
+        validator.validate_schema(schema);
+        check(
+            !validator.validate(json::array({"a", "b"}), schema).has_value(),
+            "Array items matching their schema should pass"
+        );
+    }, passed, failed);
+
+    run_test("JS-T18 array schema requires maxItems", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{{"type", "array"}};
+        check_tool_config_error(
+            [&] { validator.validate_schema(schema); },
+            "Array schema without maxItems should be rejected"
+        );
+    }, passed, failed);
+
+    run_test("JS-T19 nested array schema requires maxItems", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "array"},
+            {"maxItems", 2},
+            {"items", {{"type", "array"}}}
+        };
+        check_tool_config_error(
+            [&] { validator.validate_schema(schema); },
+            "Nested array schema without maxItems should be rejected"
+        );
+    }, passed, failed);
+
+    run_test("JS-T20 array enforces maxItems", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "array"},
+            {"maxItems", 1}
+        };
+        validator.validate_schema(schema);
+        const auto error = validator.validate(json::array({1, 2}), schema);
+        check(error.has_value(), "Array above maxItems should fail");
+    }, passed, failed);
+
+    run_test("JS-T21 array enforces minItems", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "array"},
+            {"minItems", 2},
+            {"maxItems", 4}
+        };
+        validator.validate_schema(schema);
+        check(
+            validator.validate(json::array({1}), schema).has_value(),
+            "Array below minItems should fail"
+        );
+    }, passed, failed);
+
+    run_test("JS-T22 minItems cannot exceed maxItems", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "array"},
+            {"minItems", 3},
+            {"maxItems", 2}
+        };
+        check_tool_config_error(
+            [&] { validator.validate_schema(schema); },
+            "Inverted item bounds should reject the schema"
+        );
+    }, passed, failed);
+
+    run_test("JS-T23 string enforces maxLength", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{{"type", "string"}, {"maxLength", 2}};
+        validator.validate_schema(schema);
+        check(
+            validator.validate("abc", schema).has_value(),
+            "String above maxLength should fail"
+        );
+    }, passed, failed);
+
+    run_test("JS-T24 string enforces minLength", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{{"type", "string"}, {"minLength", 2}};
+        validator.validate_schema(schema);
+        check(
+            validator.validate("a", schema).has_value(),
+            "String below minLength should fail"
+        );
+    }, passed, failed);
+
+    run_test("JS-T25 string length counts Unicode code points", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "string"},
+            {"minLength", 2},
+            {"maxLength", 2}
+        };
+        const string two_code_points =
+            "\xc3\xa9\xf0\x9f\x99\x82";
+        validator.validate_schema(schema);
+        check(
+            !validator.validate(two_code_points, schema).has_value(),
+            "Two multibyte Unicode code points should have length two"
+        );
+    }, passed, failed);
+
+    run_test("JS-T26 numeric bounds compare safely and inclusively", []()
+    {
+        JsonSchemaValidator validator;
+        const json bounds{
+            {"type", "number"},
+            {"minimum", 5},
+            {"maximum", 10}
+        };
+        validator.validate_schema(bounds);
+        check(
+            !validator.validate(5, bounds).has_value() &&
+                !validator.validate(10, bounds).has_value() &&
+                validator.validate(4, bounds).has_value() &&
+                validator.validate(11, bounds).has_value(),
+            "Numeric bounds should be inclusive and enforced"
+        );
+
+        const json large_minimum{
+            {"type", "number"},
+            {"minimum", 0x1p63}
+        };
+        validator.validate_schema(large_minimum);
+        check(
+            validator.validate(
+                json(std::numeric_limits<int64_t>::max()),
+                large_minimum
+            ).has_value(),
+            "Signed maximum must compare exactly against 2^63"
+        );
+
+        const json unsigned_limit{
+            {"type", "number"},
+            {"minimum", 0x1p64}
+        };
+        validator.validate_schema(unsigned_limit);
+        check(
+            validator.validate(
+                json(std::numeric_limits<uint64_t>::max()),
+                unsigned_limit
+            ).has_value(),
+            "Unsigned maximum must compare exactly against 2^64"
+        );
+    }, passed, failed);
+
+    run_test("JS-T27 numeric bounds must be JSON numbers", []()
+    {
+        JsonSchemaValidator validator;
+        const json boolean_bound{
+            {"type", "number"},
+            {"minimum", true}
+        };
+        const json string_bound{
+            {"type", "number"},
+            {"maximum", "10"}
+        };
+        check_tool_config_error(
+            [&] { validator.validate_schema(boolean_bound); },
+            "Boolean minimum should reject the schema"
+        );
+        check_tool_config_error(
+            [&] { validator.validate_schema(string_bound); },
+            "String maximum should reject the schema"
+        );
+    }, passed, failed);
+
+    run_test("JS-T28 minimum cannot exceed maximum", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "number"},
+            {"minimum", 9},
+            {"maximum", 8}
+        };
+        check_tool_config_error(
+            [&] { validator.validate_schema(schema); },
+            "Inverted numeric bounds should reject the schema"
+        );
+    }, passed, failed);
+
+    run_test("JS-T29 string enum matches exactly", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "string"},
+            {"enum", json::array({"read", "write"})}
+        };
+        validator.validate_schema(schema);
+        check(
+            !validator.validate("read", schema).has_value() &&
+                validator.validate("Read", schema).has_value(),
+            "Enum string matching should be exact and case-sensitive"
+        );
+    }, passed, failed);
+
+    run_test("JS-T30 enum distinguishes integer and floating-point", []()
+    {
+        JsonSchemaValidator validator;
+        const json integer_enum{
+            {"type", "number"},
+            {"enum", json::array({1})}
+        };
+        const json mixed_enum{
+            {"type", "number"},
+            {"enum", json::array({1, 1.0})}
+        };
+        validator.validate_schema(integer_enum);
+        validator.validate_schema(mixed_enum);
+        check(
+            validator.validate(1.0, integer_enum).has_value() &&
+                !validator.validate(1, mixed_enum).has_value() &&
+                !validator.validate(1.0, mixed_enum).has_value(),
+            "Integer and float enum members should remain type-distinct"
+        );
+    }, passed, failed);
+
+    run_test("JS-T31 enum compares large signed and unsigned integers", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "integer"},
+            {"enum", json::array({
+                json(int64_t{1}),
+                json(std::numeric_limits<uint64_t>::max())
+            })}
+        };
+        validator.validate_schema(schema);
+        check(
+            !validator.validate(json(uint64_t{1}), schema).has_value() &&
+                !validator.validate(
+                    json(std::numeric_limits<uint64_t>::max()),
+                    schema
+                ).has_value() &&
+                validator.validate(
+                    json(std::numeric_limits<int64_t>::max()),
+                    schema
+                ).has_value(),
+            "Integer enum equality should be exact across signedness"
+        );
+    }, passed, failed);
+
+    run_test("JS-T32 enum uses recursive object and array equality", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "object"},
+            {"enum", json::array({
+                {{"items", json::array({1, {{"ok", true}}})}}
+            })}
+        };
+        validator.validate_schema(schema);
+        const json argument{
+            {"items", json::array({json(uint64_t{1}), {{"ok", true}}})}
+        };
+        check(
+            !validator.validate(argument, schema).has_value(),
+            "Nested enum values should compare recursively and by value"
+        );
+    }, passed, failed);
+
+    run_test("JS-T33 enum must be a nonempty array", []()
+    {
+        JsonSchemaValidator validator;
+        const json empty_enum{
+            {"type", "string"},
+            {"enum", json::array()}
+        };
+        const json non_array_enum{
+            {"type", "string"},
+            {"enum", "value"}
+        };
+        check_tool_config_error(
+            [&] { validator.validate_schema(empty_enum); },
+            "Empty enum should reject the schema"
+        );
+        check_tool_config_error(
+            [&] { validator.validate_schema(non_array_enum); },
+            "Non-array enum should reject the schema"
+        );
+    }, passed, failed);
+
+    run_test("JS-T34 enum values must match schema type", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "integer"},
+            {"enum", json::array({1.0})}
+        };
+        check_tool_config_error(
+            [&] { validator.validate_schema(schema); },
+            "Floating-point enum value should not match integer type"
+        );
+    }, passed, failed);
+
+    run_test("JS-T35 JSON Pointer escapes slash and tilde", []()
+    {
+        JsonSchemaValidator validator;
+        const string key = "user/name~id";
+        const json schema{
+            {"type", "object"},
+            {"properties", {{key, {{"type", "integer"}}}}}
+        };
+        validator.validate_schema(schema);
+        const auto error = validator.validate(json{{key, "wrong"}}, schema);
+        check(
+            error.has_value() &&
+                error->field_path == "/user~1name~0id",
+            "Pointer segments should escape slash and tilde"
+        );
+    }, passed, failed);
+
+    run_test("JS-T36 validation returns the first deterministic error", []()
+    {
+        JsonSchemaValidator validator;
+        const json extra_first_schema{
+            {"type", "object"},
+            {"properties", {{"known", {{"type", "string"}}}}},
+            {"additionalProperties", false}
+        };
+        validator.validate_schema(extra_first_schema);
+        const auto extra_error = validator.validate(
+            {{"known", 7}, {"extra", true}},
+            extra_first_schema
+        );
+        check(
+            extra_error.has_value() &&
+                extra_error->field_path == "/extra",
+            "Additional-property error should precede declared-property errors"
+        );
+
+        const json missing_first_schema{
+            {"type", "object"},
+            {"properties", {{"required", {{"type", "string"}}}}},
+            {"required", json::array({"required"})},
+            {"additionalProperties", false}
+        };
+        validator.validate_schema(missing_first_schema);
+        const auto required_error = validator.validate(
+            {{"extra", true}},
+            missing_first_schema
+        );
+        check(
+            required_error.has_value() &&
+                required_error->field_path == "/required",
+            "Required errors should precede additional-property errors"
+        );
+
+        const json sorted_required_schema{
+            {"type", "object"},
+            {"properties", {
+                {"z", {{"type", "string"}}},
+                {"a", {{"type", "string"}}}
+            }},
+            {"required", json::array({"z", "a"})}
+        };
+        validator.validate_schema(sorted_required_schema);
+        const auto sorted_required_error =
+            validator.validate(json::object(), sorted_required_schema);
+        check(
+            sorted_required_error.has_value() &&
+                sorted_required_error->field_path == "/a",
+            "Missing required names should be checked byte-wise"
+        );
+
+        const json array_schema{
+            {"type", "array"},
+            {"items", {{"type", "integer"}}},
+            {"maxItems", 3}
+        };
+        validator.validate_schema(array_schema);
+        const auto array_error = validator.validate(
+            json::array({"first", "second"}),
+            array_schema
+        );
+        check(
+            array_error.has_value() && array_error->field_path == "/0",
+            "Array elements should be checked in ascending index order"
+        );
+    }, passed, failed);
+
+    run_test("JS-T37 validate requires a previously validated schema", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{{"type", "string"}};
+        check_tool_config_error(
+            [&] { (void)validator.validate("text", schema); },
+            "Unvalidated schema should throw ToolConfigError"
+        );
+    }, passed, failed);
+
+    run_test("JS-T38 schema above maximum depth is rejected", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema = schema_with_actual_depth(18);
+        check_tool_config_error(
+            [&] { validator.validate_schema(schema); },
+            "Schema beyond depth 16 should be rejected"
+        );
+    }, passed, failed);
+
+    run_test("JS-T39 schema at depth 16 is accepted", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema = schema_with_actual_depth(16);
+        validator.validate_schema(schema);
+    }, passed, failed);
+
+    run_test("JS-T40 schema at depth 17 is rejected", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema = schema_with_actual_depth(17);
+        check_tool_config_error(
+            [&] { validator.validate_schema(schema); },
+            "Schema at depth 17 should be rejected"
+        );
+    }, passed, failed);
+
+    run_test("JS-T41 arguments beyond depth 32 are rejected", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "object"},
+            {"additionalProperties", true}
+        };
+        validator.validate_schema(schema);
+        const auto error = validator.validate(
+            nested_object_at_depth(33),
+            schema
+        );
+        string expected_path;
+        for (size_t depth = 0; depth < 33; ++depth) {
+            expected_path += "/x";
+        }
+        check(
+            error.has_value() && error->field_path == expected_path,
+            "Arguments deeper than 32 should fail"
+        );
+    }, passed, failed);
+
+    run_test("JS-T42 arguments at depth 32 are accepted", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "object"},
+            {"additionalProperties", true}
+        };
+        validator.validate_schema(schema);
+        check(
+            !validator.validate(nested_object_at_depth(32), schema).has_value(),
+            "Arguments exactly at depth 32 should pass"
+        );
+    }, passed, failed);
+
+    run_test("JS-T43 arguments at depth 33 are rejected", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "array"},
+            {"maxItems", 1}
+        };
+        validator.validate_schema(schema);
+        json nested = "leaf";
+        for (size_t depth = 0; depth < 33; ++depth) {
+            nested = json::array({std::move(nested)});
+        }
+        check(
+            validator.validate(nested, schema).has_value(),
+            "Array arguments at depth 33 should fail"
+        );
+    }, passed, failed);
+
+    run_test("JS-T44 invalid UTF-8 argument string is rejected", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "object"},
+            {"additionalProperties", true}
+        };
+        validator.validate_schema(schema);
+        const array<string, 6> malformed_sequences{
+            string{static_cast<char>(0x80)},
+            string{static_cast<char>(0xe2), static_cast<char>(0x82)},
+            string{
+                static_cast<char>(0xe0),
+                static_cast<char>(0x80),
+                static_cast<char>(0x80)
+            },
+            string{
+                static_cast<char>(0xed),
+                static_cast<char>(0xa0),
+                static_cast<char>(0x80)
+            },
+            string{
+                static_cast<char>(0xf4),
+                static_cast<char>(0x90),
+                static_cast<char>(0x80),
+                static_cast<char>(0x80)
+            },
+            string{
+                static_cast<char>(0xf5),
+                static_cast<char>(0x80),
+                static_cast<char>(0x80),
+                static_cast<char>(0x80)
+            }
+        };
+        for (const string& malformed : malformed_sequences) {
+            const auto error = validator.validate(
+                json{{"unknown", malformed}},
+                schema
+            );
+            check(
+                error.has_value() &&
+                    error->field_path == "/unknown",
+                "Malformed UTF-8 in unconstrained value should fail"
+            );
+        }
+    }, passed, failed);
+
+    run_test("JS-T45 invalid UTF-8 argument key is rejected", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{{"type", "object"}};
+        validator.validate_schema(schema);
+        json arguments = json::object();
+        arguments[invalid_utf8_bytes()] = "value";
+        const auto error = validator.validate(arguments, schema);
+        check(
+            error.has_value() &&
+                error->field_path == "/" + invalid_utf8_bytes(),
+            "Invalid UTF-8 object key should fail at that key"
+        );
+    }, passed, failed);
+
+    run_test("JS-T46 invalid UTF-8 schema values and keys are rejected", []()
+    {
+        JsonSchemaValidator validator;
+        const json invalid_string_schema{
+            {"type", "string"},
+            {"enum", json::array({invalid_utf8_bytes()})}
+        };
+        json invalid_key_object = json::object();
+        invalid_key_object[invalid_utf8_bytes()] = 1;
+        const json invalid_key_schema{
+            {"type", "object"},
+            {"enum", json::array({invalid_key_object})}
+        };
+        check_tool_config_error(
+            [&] { validator.validate_schema(invalid_string_schema); },
+            "Invalid UTF-8 enum string should reject the schema"
+        );
+        check_tool_config_error(
+            [&] { validator.validate_schema(invalid_key_schema); },
+            "Invalid UTF-8 enum object key should reject the schema"
+        );
+    }, passed, failed);
+
+    run_test("JS-T47 unsupported schema keywords are rejected", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "string"},
+            {"pattern", ".*"}
+        };
+        check_tool_config_error(
+            [&] { validator.validate_schema(schema); },
+            "Unsupported keyword should reject the schema"
+        );
+    }, passed, failed);
+
+    run_test("JS-T48 every schema node requires type", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "object"},
+            {"properties", {{"child", json::object()}}}
+        };
+        check_tool_config_error(
+            [&] { validator.validate_schema(schema); },
+            "Nested schema without type should be rejected"
+        );
+    }, passed, failed);
+
+    run_test("JS-T49 schema root must be an object", []()
+    {
+        JsonSchemaValidator validator;
+        check_tool_config_error(
+            [&] { validator.validate_schema("string"); },
+            "Non-object schema root should be rejected"
+        );
+    }, passed, failed);
+
+    run_test("JS-T50 string bounds must be nonnegative integers", []()
+    {
+        JsonSchemaValidator validator;
+        const json float_bound{
+            {"type", "string"},
+            {"minLength", 1.0}
+        };
+        const json negative_bound{
+            {"type", "string"},
+            {"maxLength", -1}
+        };
+        check_tool_config_error(
+            [&] { validator.validate_schema(float_bound); },
+            "Floating-point minLength should reject the schema"
+        );
+        check_tool_config_error(
+            [&] { validator.validate_schema(negative_bound); },
+            "Negative maxLength should reject the schema"
+        );
+    }, passed, failed);
+
+    run_test("JS-T51 minLength cannot exceed maxLength", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{
+            {"type", "string"},
+            {"minLength", 3},
+            {"maxLength", 2}
+        };
+        check_tool_config_error(
+            [&] { validator.validate_schema(schema); },
+            "Inverted string bounds should reject the schema"
+        );
+    }, passed, failed);
+
+    run_test("JS-T52 item bounds must be nonnegative integers", []()
+    {
+        JsonSchemaValidator validator;
+        const json float_bound{
+            {"type", "array"},
+            {"maxItems", 1.0}
+        };
+        const json negative_bound{
+            {"type", "array"},
+            {"maxItems", -1}
+        };
+        check_tool_config_error(
+            [&] { validator.validate_schema(float_bound); },
+            "Floating-point maxItems should reject the schema"
+        );
+        check_tool_config_error(
+            [&] { validator.validate_schema(negative_bound); },
+            "Negative maxItems should reject the schema"
+        );
+    }, passed, failed);
+
+    run_test("JS-T53 schema depth includes unconstrained enum subtrees", []()
+    {
+        JsonSchemaValidator validator;
+        json nested = json::array({json::object()});
+        for (size_t depth = 0; depth < 15; ++depth) {
+            nested = json{{"x", std::move(nested)}};
+        }
+        const json schema{
+            {"type", "object"},
+            {"enum", json::array({std::move(nested)})}
+        };
+        check_tool_config_error(
+            [&] { validator.validate_schema(schema); },
+            "Depth in enum value tree should count toward schema limit"
+        );
+    }, passed, failed);
+
+    run_test("JS-T54 UTF-8 errors follow current-node and child order", []()
+    {
+        JsonSchemaValidator validator;
+        const json object_schema{
+            {"type", "object"},
+            {"additionalProperties", true}
+        };
+        validator.validate_schema(object_schema);
+
+        const string first_invalid = invalid_utf8_bytes();
+        const string second_invalid{
+            static_cast<char>(0xe0),
+            static_cast<char>(0x80),
+            static_cast<char>(0xaf)
+        };
+        json invalid_keys = json::object();
+        invalid_keys[second_invalid] = "second";
+        invalid_keys[first_invalid] = "first";
+        const auto key_error = validator.validate(invalid_keys, object_schema);
+        check(
+            key_error.has_value() &&
+                key_error->field_path == "/" + first_invalid,
+            "Current object keys should be checked in byte-wise order"
+        );
+
+        json invalid_children{
+            {"z", invalid_utf8_bytes()},
+            {"a", invalid_utf8_bytes()}
+        };
+        const auto child_error =
+            validator.validate(invalid_children, object_schema);
+        check(
+            child_error.has_value() &&
+                child_error->field_path == "/a",
+            "Nested values should be visited in byte-wise key order"
+        );
+    }, passed, failed);
+
+    run_test("Schema cache stores owned copies and ignores object key order", []()
+    {
+        JsonSchemaValidator validator;
+        json original{
+            {"type", "object"},
+            {"properties", {{"value", {{"type", "integer"}}}}}
+        };
+        const json original_copy = original;
+        validator.validate_schema(original);
+        validator.validate_schema(original);
+
+        json reordered{
+            {"properties", {{"value", {{"type", "integer"}}}}},
+            {"type", "object"}
+        };
+        check(
+            !validator.validate({{"value", 3}}, reordered).has_value(),
+            "Structurally identical schemas should match the cache"
+        );
+
+        original["type"] = "string";
+        check_tool_config_error(
+            [&] { (void)validator.validate("text", original); },
+            "Mutating caller schema should not mutate the cached copy"
+        );
+        check(
+            !validator.validate({{"value", 3}}, original_copy).has_value(),
+            "Original schema copy should remain available in cache"
+        );
+    }, passed, failed);
+
+    run_test("Schema cache preserves numeric JSON value types", []()
+    {
+        JsonSchemaValidator validator;
+        const json signed_schema{
+            {"type", "number"},
+            {"minimum", json(int64_t{1})}
+        };
+        const json unsigned_schema{
+            {"type", "number"},
+            {"minimum", json(uint64_t{1})}
+        };
+        const json float_schema{
+            {"type", "number"},
+            {"minimum", json(1.0)}
+        };
+        validator.validate_schema(signed_schema);
+        check_tool_config_error(
+            [&] { (void)validator.validate(1, unsigned_schema); },
+            "Unsigned schema value should not match signed cached value"
+        );
+        check_tool_config_error(
+            [&] { (void)validator.validate(1, float_schema); },
+            "Float schema value should not match integer cached value"
+        );
+    }, passed, failed);
+
+    run_test("Invalid schema is never added to the validation cache", []()
+    {
+        JsonSchemaValidator validator;
+        const json schema{{"type", "array"}};
+        check_tool_config_error(
+            [&] { validator.validate_schema(schema); },
+            "Array schema without maxItems should fail validation"
+        );
+        check_tool_config_error(
+            [&] { (void)validator.validate(json::array(), schema); },
+            "Failed schema validation must not populate the cache"
         );
     }, passed, failed);
 
