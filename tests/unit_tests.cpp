@@ -1,14 +1,21 @@
 
 #include "support/fake_environment.hpp"
+#include "support/mock_http_client.hpp"
 
 #include <ogk/infrastructure/http_client.hpp>
 #include <ogk/llm/llm_errors.hpp>
 #include <ogk/llm/ollama_client.hpp>
 
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <iostream>
+#include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -18,12 +25,15 @@ using namespace ogk::llm;
 using namespace ogk::infrastructure;
 using namespace ogk::env;
 using namespace ogk::env::testing;
+using ogk::infrastructure::testing::MockHttpClient;
 using namespace std;
+using json = nlohmann::json;
 
 static_assert(std::is_base_of_v<std::runtime_error, HttpClientError>);
 static_assert(std::is_abstract_v<HttpClient>);
 static_assert(std::has_virtual_destructor_v<HttpClient>);
 static_assert(noexcept(std::declval<const HttpClientError&>().kind()));
+static_assert(std::is_copy_constructible_v<OllamaClient>);
 
 
 // Kiểm tra một điều kiện.
@@ -111,6 +121,94 @@ public:
         };
     }
 };
+
+OllamaClientConfig make_test_ollama_config()
+{
+    OllamaClientConfig config;
+    config.base_url = "http://ollama.test:11434/";
+    config.model = "mock-model";
+    config.connect_timeout_seconds = 2;
+    config.request_timeout_seconds = 5;
+    return config;
+}
+
+ChatRequest make_test_chat_request()
+{
+    ChatRequest request;
+    request.messages.push_back({
+        MessageRole::User,
+        {TextContent{"hello"}},
+        {},
+        nullopt,
+        nullopt
+    });
+    return request;
+}
+
+HttpResponse make_test_ollama_response()
+{
+    json body;
+    body["message"]["role"] = "assistant";
+    body["message"]["content"] = "Mock response";
+    body["message"]["tool_calls"] = json::array({
+        {
+            {"function", {
+                {"name", "calculator"},
+                {"arguments", {{"expression", "1 + 1"}}}
+            }}
+        }
+    });
+    body["done_reason"] = "stop";
+    body["prompt_eval_count"] = 12;
+    body["eval_count"] = 4;
+
+    return {200, {{"Content-Type", "application/json"}}, body.dump()};
+}
+
+void check_http_error_mapping(HttpErrorKind kind)
+{
+    auto mock = make_unique<MockHttpClient>();
+    mock->enqueue_error(HttpClientError(kind, "simulated HTTP failure"));
+
+    OllamaClient client(make_test_ollama_config(), std::move(mock));
+    const ChatRequest request = make_test_chat_request();
+    bool mapped_correctly = false;
+
+    try {
+        (void)client.chat(request);
+    }
+    catch (const InvalidRequestError& error) {
+        mapped_correctly =
+            kind == HttpErrorKind::InvalidRequest &&
+            string(error.what()) == "simulated HTTP failure";
+    }
+    catch (const ConnectionError& error) {
+        mapped_correctly =
+            kind == HttpErrorKind::Connection &&
+            string(error.what()) == "simulated HTTP failure";
+    }
+    catch (const TimeoutError& error) {
+        const TimeoutKind expected_timeout =
+            kind == HttpErrorKind::ConnectTimeout
+                ? TimeoutKind::Connect
+                : TimeoutKind::Request;
+        mapped_correctly =
+            (kind == HttpErrorKind::ConnectTimeout ||
+             kind == HttpErrorKind::RequestTimeout) &&
+            error.kind() == expected_timeout &&
+            string(error.what()) == "simulated HTTP failure";
+    }
+    catch (const LLMError& error) {
+        mapped_correctly =
+            (kind == HttpErrorKind::Initialization ||
+             kind == HttpErrorKind::ResponseTooLarge ||
+             kind == HttpErrorKind::Transport) &&
+            typeid(error) == typeid(LLMError) &&
+            string(error.what()) == "simulated HTTP failure";
+    }
+
+    check(mapped_correctly, "HttpClientError mapped to the wrong LLM error");
+}
 
 
 int main()
@@ -281,6 +379,11 @@ int main()
         config.model = "mock-model";
         config.connect_timeout_seconds = 10;
         config.request_timeout_seconds = 30;
+
+        check(
+            config.response_limit_bytes == 16 * 1024 * 1024,
+            "Default response limit should be 16 MiB"
+        );
 
         OllamaClient client(config);
     }, passed, failed);
@@ -752,6 +855,443 @@ int main()
         );
     }, passed, failed);
 
+    run_test("MockHttpClient response FIFO", []()
+    {
+        MockHttpClient client;
+        const HttpRequest request{
+            "GET",
+            "http://example.test/one",
+            {},
+            "",
+            chrono::milliseconds(100),
+            chrono::milliseconds(200),
+            1024
+        };
+        client.enqueue_response({201, {}, "first"});
+        client.enqueue_response({202, {}, "second"});
+
+        check(
+            client.send(request).body == "first",
+            "First queued response should be returned first"
+        );
+        check(
+            client.send(request).body == "second",
+            "Second queued response should be returned second"
+        );
+    }, passed, failed);
+
+    run_test("MockHttpClient error FIFO", []()
+    {
+        MockHttpClient client;
+        const HttpRequest request{
+            "GET",
+            "http://example.test/errors",
+            {},
+            "",
+            chrono::milliseconds(100),
+            chrono::milliseconds(200),
+            1024
+        };
+        client.enqueue_error(
+            HttpClientError(HttpErrorKind::Connection, "first error")
+        );
+        client.enqueue_error(
+            HttpClientError(HttpErrorKind::Transport, "second error")
+        );
+
+        const array<HttpErrorKind, 2> expected_kinds{
+            HttpErrorKind::Connection,
+            HttpErrorKind::Transport
+        };
+        const array<string, 2> expected_messages{
+            "first error",
+            "second error"
+        };
+
+        for (size_t i = 0; i < expected_kinds.size(); ++i) {
+            bool caught = false;
+            try {
+                (void)client.send(request);
+            }
+            catch (const HttpClientError& error) {
+                caught = error.kind() == expected_kinds[i] &&
+                    string(error.what()) == expected_messages[i];
+            }
+            check(caught, "Queued error order should be preserved");
+        }
+    }, passed, failed);
+
+    run_test("MockHttpClient preserves mixed outcome FIFO", []()
+    {
+        MockHttpClient client;
+        const HttpRequest request{
+            "POST",
+            "http://example.test/mixed",
+            {},
+            "payload",
+            chrono::milliseconds(100),
+            chrono::milliseconds(200),
+            1024
+        };
+        client.enqueue_response({200, {}, "before error"});
+        client.enqueue_error(
+            HttpClientError(HttpErrorKind::RequestTimeout, "middle error")
+        );
+        client.enqueue_response({201, {}, "after error"});
+
+        check(
+            client.send(request).body == "before error",
+            "First response should precede the queued error"
+        );
+
+        bool caught_expected_error = false;
+        try {
+            (void)client.send(request);
+        }
+        catch (const HttpClientError& error) {
+            caught_expected_error =
+                error.kind() == HttpErrorKind::RequestTimeout &&
+                string(error.what()) == "middle error";
+        }
+        check(caught_expected_error, "Queued error should remain in FIFO order");
+
+        check(
+            client.send(request).body == "after error",
+            "Response after queued error should remain in FIFO order"
+        );
+    }, passed, failed);
+
+    run_test("MockHttpClient records complete request history", []()
+    {
+        MockHttpClient client;
+        const HttpRequest first{
+            "POST",
+            "https://example.test/first",
+            {{"Content-Type", "application/json"}, {"X-Test", "one"}},
+            "{\"value\":1}",
+            chrono::milliseconds(321),
+            chrono::milliseconds(654),
+            4096
+        };
+        const HttpRequest second{
+            "PUT",
+            "http://example.test/second",
+            {{"X-Other", "two"}},
+            "second body",
+            chrono::milliseconds(111),
+            chrono::milliseconds(222),
+            8192
+        };
+        client.enqueue_response({200, {}, "first"});
+        client.enqueue_response({200, {}, "second"});
+
+        (void)client.send(first);
+        (void)client.send(second);
+
+        const auto& history = client.request_history();
+        check(history.size() == 2, "Both requests should be recorded");
+        check(
+            history[0].method == first.method &&
+                history[0].url == first.url &&
+                history[0].headers == first.headers &&
+                history[0].body == first.body &&
+                history[0].connect_timeout == first.connect_timeout &&
+                history[0].request_timeout == first.request_timeout &&
+                history[0].response_limit_bytes == first.response_limit_bytes,
+            "First request history should preserve all fields"
+        );
+        check(
+            history[1].method == second.method &&
+                history[1].url == second.url &&
+                history[1].headers == second.headers &&
+                history[1].body == second.body &&
+                history[1].connect_timeout == second.connect_timeout &&
+                history[1].request_timeout == second.request_timeout &&
+                history[1].response_limit_bytes == second.response_limit_bytes,
+            "Second request history should preserve all fields"
+        );
+    }, passed, failed);
+
+    run_test("MockHttpClient empty queue records request and fails", []()
+    {
+        MockHttpClient client;
+        const HttpRequest request{
+            "POST",
+            "http://example.test/empty",
+            {{"X-Test", "empty"}},
+            "body",
+            chrono::milliseconds(10),
+            chrono::milliseconds(20),
+            30
+        };
+
+        bool caught_expected_error = false;
+        try {
+            (void)client.send(request);
+        }
+        catch (const runtime_error& error) {
+            caught_expected_error =
+                string(error.what()) ==
+                "MockHttpClient outcome queue is empty";
+        }
+
+        check(caught_expected_error, "Empty queue should fail explicitly");
+        check(
+            client.request_history().size() == 1 &&
+                client.request_history().front().body == request.body,
+            "Empty-queue send attempt should still be recorded"
+        );
+    }, passed, failed);
+
+    run_test("OllamaClient DI rejects null dependency", []()
+    {
+        const OllamaClientConfig config = make_test_ollama_config();
+        unique_ptr<HttpClient> null_client;
+
+        check_invalid_config(
+            [&]()
+            {
+                OllamaClient client(config, std::move(null_client));
+            },
+            "Null HttpClient dependency should throw InvalidRequestError"
+        );
+    }, passed, failed);
+
+    run_test("OllamaClient maps HTTP 4xx and 5xx to ApiError", []()
+    {
+        const ChatRequest request = make_test_chat_request();
+        const array<pair<long, string>, 2> responses{{
+            {400, "bad request body"},
+            {503, "service unavailable body"}
+        }};
+
+        for (const auto& [status, body] : responses) {
+            auto mock = make_unique<MockHttpClient>();
+            mock->enqueue_response({status, {}, body});
+            OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+            bool caught_expected_error = false;
+            try {
+                (void)client.chat(request);
+            }
+            catch (const ApiError& error) {
+                caught_expected_error =
+                    error.status_code() == status &&
+                    error.response_body() == body;
+            }
+            check(caught_expected_error, "Non-2xx response should become ApiError");
+        }
+    }, passed, failed);
+
+    run_test("OllamaClient maps all HttpErrorKind values", []()
+    {
+        const array<HttpErrorKind, 7> kinds{
+            HttpErrorKind::InvalidRequest,
+            HttpErrorKind::Initialization,
+            HttpErrorKind::Connection,
+            HttpErrorKind::ConnectTimeout,
+            HttpErrorKind::RequestTimeout,
+            HttpErrorKind::ResponseTooLarge,
+            HttpErrorKind::Transport
+        };
+
+        for (const HttpErrorKind kind : kinds) {
+            check_http_error_mapping(kind);
+        }
+    }, passed, failed);
+
+    run_test("OllamaClient forwards HTTP request and response limit", []()
+    {
+        OllamaClientConfig config = make_test_ollama_config();
+        config.response_limit_bytes = 123456;
+        auto mock = make_unique<MockHttpClient>();
+        MockHttpClient* mock_view = mock.get();
+        mock->enqueue_response(make_test_ollama_response());
+        OllamaClient client(config, std::move(mock));
+
+        (void)client.chat(make_test_chat_request());
+
+        const auto& history = mock_view->request_history();
+        check(history.size() == 1, "One HTTP request should be sent");
+        check(history[0].method == "POST", "Ollama request should use POST");
+        check(
+            history[0].url == "http://ollama.test:11434/api/chat",
+            "Ollama endpoint URL should be preserved"
+        );
+        check(
+            history[0].headers ==
+                vector<pair<string, string>>{
+                    {"Content-Type", "application/json"}
+                },
+            "Ollama should send the JSON content type"
+        );
+        check(
+            history[0].connect_timeout == chrono::milliseconds(2000) &&
+                history[0].request_timeout == chrono::milliseconds(5000),
+            "Timeouts should be converted from seconds to milliseconds"
+        );
+        check(
+            history[0].response_limit_bytes == config.response_limit_bytes,
+            "Configured response limit should be forwarded"
+        );
+    }, passed, failed);
+
+    run_test("OllamaClient request JSON serialization remains unchanged", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        MockHttpClient* mock_view = mock.get();
+        mock->enqueue_response(make_test_ollama_response());
+        OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+        Message user_message{
+            MessageRole::User,
+            {
+                TextContent{"Analyze this image"},
+                ImageContent{"dGVzdF9pbWFnZV9iYXNlNjQ="}
+            },
+            {},
+            nullopt,
+            nullopt
+        };
+        Message assistant_message{
+            MessageRole::Assistant,
+            {},
+            {
+                ToolCall{
+                    nullopt,
+                    "calculator",
+                    json{{"expression", "1 + 1"}}
+                }
+            },
+            nullopt,
+            nullopt
+        };
+        ToolDefinition tool{
+            "calculator",
+            "Calculate expressions",
+            json{{"type", "object"}, {"properties", json::object()}}
+        };
+        ChatRequest request{
+            {user_message, assistant_message},
+            {tool},
+            {}
+        };
+        request.options.temperature = 0.7;
+        request.options.max_tokens = 128;
+        request.options.num_ctx = 2048;
+        request.options.top_p = 0.9;
+        request.options.seed = 42;
+        request.options.stop = {"END", "STOP"};
+
+        (void)client.chat(request);
+        const json serialized =
+            json::parse(mock_view->request_history().front().body);
+
+        check(
+            serialized["model"] == "mock-model" &&
+                serialized["stream"] == false,
+            "Model and stream settings should remain serialized"
+        );
+        check(
+            serialized["messages"][0]["content"] == "Analyze this image" &&
+                serialized["messages"][0]["images"][0] ==
+                    "dGVzdF9pbWFnZV9iYXNlNjQ=",
+            "Text and image data should remain serialized"
+        );
+        check(
+            serialized["messages"][1]["tool_calls"][0]
+                    ["function"]["name"] == "calculator" &&
+                serialized["tools"][0]["function"]["name"] == "calculator",
+            "Message and tool definitions should remain serialized"
+        );
+        check(
+            serialized["options"]["temperature"] == 0.7 &&
+                serialized["options"]["num_predict"] == 128 &&
+                serialized["options"]["num_ctx"] == 2048 &&
+                serialized["options"]["top_p"] == 0.9 &&
+                serialized["options"]["seed"] == 42 &&
+                serialized["options"]["stop"].size() == 2,
+            "All configured generation options should remain serialized"
+        );
+    }, passed, failed);
+
+    run_test("OllamaClient response parsing remains unchanged", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        mock->enqueue_response(make_test_ollama_response());
+        OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+        const ChatResponse response = client.chat(make_test_chat_request());
+        check(
+            response.message.role == MessageRole::Assistant &&
+                response.message.content.size() == 1 &&
+                get<TextContent>(response.message.content.front()).text ==
+                    "Mock response",
+            "Assistant message content should be parsed"
+        );
+        check(
+            response.message.tool_calls.size() == 1 &&
+                response.message.tool_calls[0].name == "calculator" &&
+                response.message.tool_calls[0].arguments["expression"] ==
+                    "1 + 1",
+            "Tool calls should be parsed"
+        );
+        check(
+            response.finish_reason == optional<string>("stop"),
+            "Finish reason should be parsed"
+        );
+        check(
+            response.usage.has_value() &&
+                response.usage->input_tokens == optional<int>(12) &&
+                response.usage->output_tokens == optional<int>(4),
+            "Usage counts should be parsed"
+        );
+    }, passed, failed);
+
+    run_test("OllamaClient copies share the injected HTTP client", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        MockHttpClient* mock_view = mock.get();
+        mock->enqueue_response(make_test_ollama_response());
+        mock->enqueue_response(make_test_ollama_response());
+
+        OllamaClient original(make_test_ollama_config(), std::move(mock));
+        OllamaClient copy(original);
+
+        (void)original.chat(make_test_chat_request());
+        (void)copy.chat(make_test_chat_request());
+
+        check(
+            mock_view->request_history().size() == 2,
+            "Both copies should use the same injected HTTP client"
+        );
+    }, passed, failed);
+
+    run_test("OllamaClient rejects timeout values outside CURL range", []()
+    {
+        const auto long_max =
+            static_cast<uintmax_t>(numeric_limits<long>::max());
+        const auto rep_max = static_cast<uintmax_t>(
+            numeric_limits<chrono::milliseconds::rep>::max()
+        );
+        const auto maximum_milliseconds = std::min(long_max, rep_max);
+        const auto maximum_seconds = maximum_milliseconds / 1000U;
+
+        if (static_cast<uintmax_t>(numeric_limits<int>::max()) >
+            maximum_seconds) {
+            OllamaClientConfig config = make_test_ollama_config();
+            config.connect_timeout_seconds =
+                static_cast<int>(maximum_seconds + 1U);
+
+            check_invalid_config(
+                [&]()
+                {
+                    OllamaClient client(config);
+                },
+                "Unrepresentable millisecond timeout should be rejected"
+            );
+        }
+    }, passed, failed);
 
     cout << "\n========== TEST SUMMARY ==========\n";
     cout << "Passed: " << passed << '\n';
