@@ -180,11 +180,11 @@ Proposed success object:
 ### 3.5. Validation/business rules
 
 - Read UTF-8 text only. Image/binary bytes are read only through the internal Environment API for VisionAnalyzeTool.
-- Normalize and scope-check the path; account for `..` and symlinks according to the policy still to be approved.
-- NativeEnvironment is not a complete security sandbox; TOCTOU remains a limitation.
+- NativeEnvironment accepts only non-empty relative paths and rejects absolute paths, `..`, NUL, symlinks, and reparse points under approved decisions D11–D15.
+- Linux and Windows use handle-relative file access; NativeEnvironment is not a complete security sandbox.
 - Do not return partial file content on a read or UTF-8 error (**Proposed**).
 
-Allowed roots, symlink behavior, path normalization, file-size limits, and exact filesystem error mapping remain Proposed/TBD.
+The single canonical workspace root and NativeEnvironment path rules are approved. Tool-level error mapping and file-size limits remain Proposed/TBD.
 
 ### 3.6. Proposed tests
 
@@ -195,7 +195,7 @@ Allowed roots, symlink behavior, path normalization, file-size limits, and exact
 | Read invalid UTF-8 | `ExecutionFailed`; no partial content |
 | Read missing file | Proposed `ResourceNotFound` |
 | Read path outside allowed scope | Proposed `PermissionDenied` |
-| Read path containing `..` or symlink | Result follows the still-to-be-approved path policy |
+| Read path containing `..`, NUL, empty path, absolute path, symlink, or reparse point | NativeEnvironment rejects the path; Tool-level error mapping remains subject to its approved contract |
 
 ## 4. `write_file`
 
@@ -255,10 +255,11 @@ The success object shape is Proposed. It contains no file content.
 
 - Input content must be valid UTF-8 under Registry validation.
 - Do not overwrite by default.
+- `overwrite=false` uses exclusive creation; `overwrite=true` truncates and writes directly.
 - Do not create missing parent directories automatically.
-- Normalize and scope-check paths; handle `..` and symlinks under the policy still to be approved.
-- NativeEnvironment is not a complete security sandbox; TOCTOU remains a limitation.
-- Whether a failed/partial write is atomic and how concurrent overwrite races are handled remain TBD.
+- NativeEnvironment rejects absolute paths, `..`, NUL, symlinks, and reparse points under approved decisions D11–D15.
+- NativeEnvironment is not a complete security sandbox; non-Linux, non-Windows fallback access does not provide the same handle-relative guarantee.
+- Writes do not promise atomic replacement or rollback; concurrent overwrite behavior remains unspecified.
 
 ### 4.6. Proposed tests
 

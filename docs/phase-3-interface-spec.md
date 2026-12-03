@@ -1159,11 +1159,11 @@ Quy định:
 
 ---
 
-# Section 3 – Environment Abstraction & FakeEnvironment
+# Section 3 – Environment, NativeEnvironment & FakeEnvironment
 
 **Version:** 1.0
-**Status:** Approved — A4.6 decisions D1–D10
-**Scope:** Existing Environment interface and its test-only FakeEnvironment
+**Status:** Approved — A4.6 decisions D1–D10 and A4.7 decisions D11–D18
+**Scope:** Environment interface, NativeEnvironment behavior, and test-only FakeEnvironment
 
 ## 3.1. Environment interface
 
@@ -1295,8 +1295,33 @@ secure or behaves identically to an operating-system implementation.
 - `FakeEnvironment` provides controllable in-memory state and outcomes for
   unit tests only.
 - `NativeEnvironment` remains responsible for real filesystem and process
-  operations. A4.6 does not modify it or approve additional security,
-  platform, limit, or error-mapping behavior.
+  operations. A4.6 did not modify it or approve additional security,
+  platform, limit, or error-mapping behavior; A4.7 decisions are recorded
+  below.
+
+## 3.4. Approved NativeEnvironment decisions — D11–D18
+
+- The workspace root must exist, be a directory, and be canonicalized during
+  initialization.
+- File paths must be non-empty and relative. Absolute paths, `..` components,
+  NUL bytes, symbolic links, and reparse points are rejected.
+- `overwrite=false` uses exclusive creation. `overwrite=true` truncates and
+  writes directly. Missing parent directories are not created; writes are not
+  atomic.
+- Executables must be absolute canonical paths in the allowlist. Arguments are
+  passed separately. The child receives only allowlisted environment
+  variables and runs with the workspace root as its working directory.
+- A zero timeout selects 10 seconds. Negative timeouts and timeouts above
+  60 seconds are invalid. Each output stream limit may be zero and cannot
+  exceed 1 MiB.
+- Linux timeout and output-limit cleanup targets the process group with
+  SIGTERM, followed by SIGKILL after 100 ms if necessary.
+- Linux and Windows file operations traverse components relative to verified
+  directory handles. Windows uses `NtCreateFile` with reparse-point handling;
+  path preflight followed by a path-based reopen is not an accepted
+  implementation.
+- Windows process execution currently reports `ResourceUnavailable`.
+  NativeEnvironment is not a complete sandbox.
 
 **End of Section 3 – Environment Abstraction & FakeEnvironment**
 

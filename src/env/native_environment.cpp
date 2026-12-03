@@ -19,13 +19,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #elif defined(_WIN32)
-#include <fcntl.h>
-#include <io.h>
-#include <sys/stat.h>
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <winternl.h>
 #endif
 
 namespace ogk::env {
@@ -38,6 +36,7 @@ namespace {
     throw EnvironmentError(kind, message);
 }
 
+#if !defined(_WIN32)
 [[nodiscard]] EnvironmentErrorKind error_kind_from_errno(int error) {
     if (error == ENOENT) {
         return EnvironmentErrorKind::NotFound;
@@ -47,6 +46,7 @@ namespace {
     }
     return EnvironmentErrorKind::ExecutionFailed;
 }
+#endif
 
 [[nodiscard]] EnvironmentErrorKind error_kind_from_filesystem_error(
     const std::error_code& error
@@ -210,6 +210,65 @@ private:
     return component.string();
 }
 
+[[nodiscard]] FileDescriptor open_linux_workspace_root(
+    const std::filesystem::path& workspace_root
+) {
+    FileDescriptor current(::open(
+        "/",
+        O_RDONLY | O_DIRECTORY | O_CLOEXEC
+    ));
+    if (current.get() < 0) {
+        const int error = errno;
+        throw EnvironmentError(
+            error_kind_from_errno(error),
+            "Unable to open filesystem root"
+        );
+    }
+
+    for (const auto& component : workspace_root.relative_path()) {
+        if (component.empty() || component == ".") {
+            continue;
+        }
+        if (component == "..") {
+            throw_error(
+                EnvironmentErrorKind::InvalidArgument,
+                "Canonical workspace root contains parent traversal"
+            );
+        }
+
+        const std::string name = component_string(component);
+        const int next = ::openat(
+            current.get(),
+            name.c_str(),
+            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        );
+        if (next < 0) {
+            const int error = errno;
+            EnvironmentErrorKind kind = error_kind_from_errno(error);
+            if (error == ENOTDIR) {
+                struct stat status {};
+                if (
+                    ::fstatat(
+                        current.get(),
+                        name.c_str(),
+                        &status,
+                        AT_SYMLINK_NOFOLLOW
+                    ) == 0 &&
+                    S_ISLNK(status.st_mode)
+                ) {
+                    kind = EnvironmentErrorKind::PermissionDenied;
+                }
+            }
+            throw EnvironmentError(
+                kind,
+                "Unable to securely open workspace root"
+            );
+        }
+        current = FileDescriptor(next);
+    }
+    return current;
+}
+
 [[nodiscard]] FileDescriptor open_parent_directory(
     int root_descriptor,
     const std::vector<std::filesystem::path>& components
@@ -359,160 +418,355 @@ void write_file_linux(
 
 #elif defined(_WIN32)
 
-[[nodiscard]] bool is_reparse_point(
-    const std::filesystem::path& path
-) {
-    const DWORD attributes = ::GetFileAttributesW(path.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES) {
-        return false;
-    }
-    return (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-}
+class WindowsHandle {
+public:
+    explicit WindowsHandle(HANDLE value = INVALID_HANDLE_VALUE) noexcept
+        : value_(value) {}
 
-[[nodiscard]] std::filesystem::path validate_windows_path(
-    const std::filesystem::path& workspace_root,
-    const std::vector<std::filesystem::path>& components,
-    bool allow_missing_final
-) {
-    std::filesystem::path candidate = workspace_root;
-    for (std::size_t index = 0; index < components.size(); ++index) {
-        candidate /= components[index];
-        const bool final_component = index + 1 == components.size();
-        std::error_code error;
-        const auto status = std::filesystem::symlink_status(candidate, error);
-        if (error) {
-            if (
-                allow_missing_final &&
-                final_component &&
-                error == std::errc::no_such_file_or_directory
-            ) {
-                continue;
-            }
-            if (error == std::errc::no_such_file_or_directory) {
-                throw_error(
-                    EnvironmentErrorKind::NotFound,
-                    "Path does not exist"
-                );
-            }
-            if (error == std::errc::permission_denied) {
-                throw_error(
-                    EnvironmentErrorKind::PermissionDenied,
-                    "Path access was denied"
-                );
-            }
-            throw_error(
-                EnvironmentErrorKind::ExecutionFailed,
-                "Unable to inspect path"
-            );
-        }
-
-        if (
-            std::filesystem::is_symlink(status) ||
-            is_reparse_point(candidate)
-        ) {
-            throw_error(
-                EnvironmentErrorKind::PermissionDenied,
-                "Symbolic links and reparse points are not allowed"
-            );
-        }
+    ~WindowsHandle() {
+        reset();
     }
 
-    return candidate;
+    WindowsHandle(const WindowsHandle&) = delete;
+    WindowsHandle& operator=(const WindowsHandle&) = delete;
+
+    WindowsHandle(WindowsHandle&& other) noexcept
+        : value_(std::exchange(other.value_, INVALID_HANDLE_VALUE)) {}
+
+    WindowsHandle& operator=(WindowsHandle&& other) noexcept {
+        if (this != &other) {
+            reset();
+            value_ = std::exchange(other.value_, INVALID_HANDLE_VALUE);
+        }
+        return *this;
+    }
+
+    [[nodiscard]] HANDLE get() const noexcept {
+        return value_;
+    }
+
+    void reset(HANDLE value = INVALID_HANDLE_VALUE) noexcept {
+        if (value_ != INVALID_HANDLE_VALUE && value_ != nullptr) {
+            ::CloseHandle(value_);
+        }
+        value_ = value;
+    }
+
+private:
+    HANDLE value_;
+};
+
+[[nodiscard]] EnvironmentErrorKind error_kind_from_windows_error(
+    DWORD error
+) noexcept {
+    if (
+        error == ERROR_FILE_NOT_FOUND ||
+        error == ERROR_PATH_NOT_FOUND ||
+        error == ERROR_INVALID_DRIVE
+    ) {
+        return EnvironmentErrorKind::NotFound;
+    }
+    if (
+        error == ERROR_ACCESS_DENIED ||
+        error == ERROR_CANT_ACCESS_FILE ||
+        error == ERROR_REPARSE_TAG_INVALID
+    ) {
+        return EnvironmentErrorKind::PermissionDenied;
+    }
+    if (
+        error == ERROR_INVALID_PARAMETER ||
+        error == ERROR_BAD_PATHNAME
+    ) {
+        return EnvironmentErrorKind::InvalidArgument;
+    }
+    return EnvironmentErrorKind::ExecutionFailed;
 }
 
-// This preflight check and the later _wopen() are not atomic. A reparse point
-// can change between them, so Windows retains a TOCTOU window unlike the Linux
-// descriptor-relative path walk.
-[[nodiscard]] std::vector<std::byte> read_file_windows(
-    const std::filesystem::path& path
+[[nodiscard]] DWORD windows_error_from_ntstatus(NTSTATUS status) noexcept {
+    return ::RtlNtStatusToDosError(status);
+}
+
+[[noreturn]] void throw_windows_nt_error(
+    NTSTATUS status,
+    const char* message
 ) {
-    const int descriptor = ::_wopen(path.c_str(), _O_RDONLY | _O_BINARY);
-    if (descriptor < 0) {
-        const int error = errno;
+    throw EnvironmentError(
+        error_kind_from_windows_error(windows_error_from_ntstatus(status)),
+        message
+    );
+}
+
+void verify_windows_handle(
+    HANDLE handle,
+    bool directory,
+    bool workspace_root = false
+) {
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!::GetFileInformationByHandle(handle, &info)) {
+        const DWORD error = ::GetLastError();
         throw EnvironmentError(
-            error_kind_from_errno(error),
-            "Unable to open file"
+            error_kind_from_windows_error(error),
+            "Unable to inspect opened path"
         );
     }
 
-    std::vector<std::byte> contents;
-    std::array<unsigned char, 8192> buffer{};
-    while (true) {
-        const int count = ::_read(
-            descriptor,
-            buffer.data(),
-            static_cast<unsigned int>(buffer.size())
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        throw_error(
+            EnvironmentErrorKind::PermissionDenied,
+            "Symbolic links and reparse points are not allowed"
         );
-        if (count == 0) {
-            break;
+    }
+    if (
+        ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) != directory
+    ) {
+        throw_error(
+            workspace_root
+                ? EnvironmentErrorKind::InvalidArgument
+                : EnvironmentErrorKind::ExecutionFailed,
+            workspace_root
+                ? "Workspace root must be a directory"
+                : "Path component has an unexpected file type"
+        );
+    }
+}
+
+[[nodiscard]] WindowsHandle open_windows_relative(
+    HANDLE parent,
+    std::wstring_view component,
+    ACCESS_MASK desired_access,
+    ULONG disposition,
+    ULONG options
+) {
+    if (
+        component.empty() ||
+        component.size() >
+            (std::numeric_limits<USHORT>::max() - sizeof(wchar_t)) /
+                sizeof(wchar_t)
+    ) {
+        throw_error(
+            EnvironmentErrorKind::InvalidArgument,
+            "Path component is invalid"
+        );
+    }
+
+    std::wstring name(component);
+    UNICODE_STRING object_name{};
+    object_name.Buffer = name.data();
+    object_name.Length = static_cast<USHORT>(
+        name.size() * sizeof(wchar_t)
+    );
+    object_name.MaximumLength = static_cast<USHORT>(
+        object_name.Length + sizeof(wchar_t)
+    );
+
+    OBJECT_ATTRIBUTES attributes{};
+    attributes.Length = sizeof(attributes);
+    attributes.RootDirectory = parent;
+    attributes.ObjectName = &object_name;
+    attributes.Attributes = OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE;
+
+    IO_STATUS_BLOCK io_status{};
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    // Resolve one component relative to an already verified parent handle.
+    const NTSTATUS status = ::NtCreateFile(
+        &handle,
+        desired_access,
+        &attributes,
+        &io_status,
+        nullptr,
+        FILE_ATTRIBUTE_NORMAL,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        disposition,
+        options | FILE_OPEN_REPARSE_POINT |
+            FILE_SYNCHRONOUS_IO_NONALERT,
+        nullptr,
+        0
+    );
+    if (status < 0) {
+        throw_windows_nt_error(status, "Unable to open path component");
+    }
+    return WindowsHandle(handle);
+}
+
+[[nodiscard]] WindowsHandle open_windows_directory(
+    HANDLE parent,
+    const std::filesystem::path& component
+) {
+    WindowsHandle directory = open_windows_relative(
+        parent,
+        component.native(),
+        FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE,
+        FILE_OPEN,
+        FILE_DIRECTORY_FILE
+    );
+    verify_windows_handle(directory.get(), true);
+    return directory;
+}
+
+[[nodiscard]] WindowsHandle open_windows_parent_directory(
+    HANDLE root_handle,
+    const std::vector<std::filesystem::path>& components
+) {
+    HANDLE parent = root_handle;
+    WindowsHandle current;
+    for (std::size_t index = 0; index + 1 < components.size(); ++index) {
+        current = open_windows_directory(parent, components[index]);
+        parent = current.get();
+    }
+    return current;
+}
+
+[[nodiscard]] WindowsHandle open_windows_workspace_root(
+    const std::filesystem::path& workspace_root
+) {
+    const std::filesystem::path volume_root = workspace_root.root_path();
+    if (volume_root.empty()) {
+        throw_error(
+            EnvironmentErrorKind::InvalidArgument,
+            "Workspace root must be absolute"
+        );
+    }
+
+    WindowsHandle current(::CreateFileW(
+        volume_root.c_str(),
+        FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | FILE_TRAVERSE |
+            SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr
+    ));
+    if (current.get() == INVALID_HANDLE_VALUE) {
+        const DWORD error = ::GetLastError();
+        throw EnvironmentError(
+            error_kind_from_windows_error(error),
+            "Unable to open workspace volume root"
+        );
+    }
+    verify_windows_handle(current.get(), true, true);
+
+    const std::filesystem::path relative_root = workspace_root.relative_path();
+    for (const auto& component : relative_root) {
+        if (component.empty() || component == ".") {
+            continue;
         }
-        if (count < 0) {
-            const int error = errno;
-            ::_close(descriptor);
+        if (component == "..") {
+            throw_error(
+                EnvironmentErrorKind::InvalidArgument,
+                "Canonical workspace root contains parent traversal"
+            );
+        }
+        WindowsHandle next = open_windows_directory(current.get(), component);
+        current = std::move(next);
+    }
+    return current;
+}
+
+[[nodiscard]] WindowsHandle open_windows_file(
+    HANDLE root_handle,
+    const std::vector<std::filesystem::path>& components,
+    ACCESS_MASK desired_access,
+    ULONG disposition
+) {
+    WindowsHandle parent =
+        open_windows_parent_directory(root_handle, components);
+    const HANDLE parent_handle =
+        parent.get() == INVALID_HANDLE_VALUE ? root_handle : parent.get();
+    WindowsHandle file = open_windows_relative(
+        parent_handle,
+        components.back().native(),
+        desired_access | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        disposition,
+        0
+    );
+    verify_windows_handle(file.get(), false);
+    return file;
+}
+
+[[nodiscard]] std::vector<std::byte> read_file_windows(HANDLE file) {
+    std::vector<std::byte> contents;
+    std::array<std::byte, 8192> buffer{};
+    while (true) {
+        DWORD count = 0;
+        if (!::ReadFile(
+                file,
+                buffer.data(),
+                static_cast<DWORD>(buffer.size()),
+                &count,
+                nullptr
+            )) {
+            const DWORD error = ::GetLastError();
             throw EnvironmentError(
-                error_kind_from_errno(error),
+                error_kind_from_windows_error(error),
                 "Unable to read file"
             );
         }
-        for (int index = 0; index < count; ++index) {
-            contents.push_back(static_cast<std::byte>(buffer[index]));
+        if (count == 0) {
+            break;
         }
+        contents.insert(
+            contents.end(),
+            buffer.begin(),
+            buffer.begin() + count
+        );
     }
-    ::_close(descriptor);
     return contents;
 }
 
 void write_file_windows(
-    const std::filesystem::path& path,
+    HANDLE root_handle,
+    const std::vector<std::filesystem::path>& components,
     std::string_view content,
     bool overwrite
 ) {
-    const int flags = _O_WRONLY | _O_CREAT | _O_BINARY |
-        (overwrite ? _O_TRUNC : _O_EXCL);
-    const int descriptor = ::_wopen(path.c_str(), flags, _S_IREAD | _S_IWRITE);
-    if (descriptor < 0) {
-        const int error = errno;
+    WindowsHandle file = open_windows_file(
+        root_handle,
+        components,
+        FILE_WRITE_DATA,
+        overwrite ? FILE_OPEN_IF : FILE_CREATE
+    );
+
+    LARGE_INTEGER beginning{};
+    if (
+        !::SetFilePointerEx(file.get(), beginning, nullptr, FILE_BEGIN) ||
+        !::SetEndOfFile(file.get())
+    ) {
+        const DWORD error = ::GetLastError();
         throw EnvironmentError(
-            error_kind_from_errno(error),
-            error == EEXIST
-                ? "File already exists"
-                : "Unable to create file"
+            error_kind_from_windows_error(error),
+            "Unable to truncate file"
         );
     }
 
     std::size_t written = 0;
     while (written < content.size()) {
-        const auto chunk_size = static_cast<unsigned int>(
-            std::min(
-                content.size() - written,
-                static_cast<std::size_t>(
-                    std::numeric_limits<int>::max()
-                )
-            )
-        );
-        const int count = ::_write(
-            descriptor,
-            content.data() + written,
-            chunk_size
-        );
-        if (count < 0) {
-            const int error = errno;
-            ::_close(descriptor);
+        const DWORD chunk_size = static_cast<DWORD>(std::min(
+            content.size() - written,
+            static_cast<std::size_t>(std::numeric_limits<DWORD>::max())
+        ));
+        DWORD count = 0;
+        if (!::WriteFile(
+                file.get(),
+                content.data() + written,
+                chunk_size,
+                &count,
+                nullptr
+            )) {
+            const DWORD error = ::GetLastError();
             throw EnvironmentError(
-                error_kind_from_errno(error),
+                error_kind_from_windows_error(error),
                 "Unable to write file"
             );
         }
         if (count == 0) {
-            ::_close(descriptor);
             throw_error(
                 EnvironmentErrorKind::ExecutionFailed,
                 "Unable to complete file write"
             );
         }
-        written += static_cast<std::size_t>(count);
+        written += count;
     }
-    ::_close(descriptor);
 }
 
 #else
@@ -637,6 +891,8 @@ struct NativeEnvironment::Impl {
     std::vector<std::string> environment_variable_allowlist;
 #if defined(__linux__)
     FileDescriptor root_descriptor;
+#elif defined(_WIN32)
+    WindowsHandle root_handle;
 #endif
 };
 
@@ -705,17 +961,10 @@ NativeEnvironment::NativeEnvironment(
         std::move(environment_variable_allowlist);
 
 #if defined(__linux__)
-    impl_->root_descriptor = FileDescriptor(::open(
-        impl_->workspace_root.c_str(),
-        O_RDONLY | O_DIRECTORY | O_CLOEXEC
-    ));
-    if (impl_->root_descriptor.get() < 0) {
-        const int open_error = errno;
-        throw EnvironmentError(
-            error_kind_from_errno(open_error),
-            "Unable to open workspace root"
-        );
-    }
+    impl_->root_descriptor =
+        open_linux_workspace_root(impl_->workspace_root);
+#elif defined(_WIN32)
+    impl_->root_handle = open_windows_workspace_root(impl_->workspace_root);
 #endif
 }
 
@@ -734,12 +983,13 @@ std::string NativeEnvironment::read_text(std::string_view path) {
         content.push_back(static_cast<char>(std::to_integer<unsigned char>(value)));
     }
 #elif defined(_WIN32)
-    const auto resolved = validate_windows_path(
-        impl_->workspace_root,
+    WindowsHandle file = open_windows_file(
+        impl_->root_handle.get(),
         components,
-        false
+        FILE_READ_DATA,
+        FILE_OPEN
     );
-    const auto bytes = read_file_windows(resolved);
+    const auto bytes = read_file_windows(file.get());
     std::string content;
     content.reserve(bytes.size());
     for (const std::byte value : bytes) {
@@ -781,12 +1031,12 @@ void NativeEnvironment::write_text(
         overwrite
     );
 #elif defined(_WIN32)
-    const auto resolved = validate_windows_path(
-        impl_->workspace_root,
+    write_file_windows(
+        impl_->root_handle.get(),
         components,
-        true
+        content,
+        overwrite
     );
-    write_file_windows(resolved, content, overwrite);
 #else
     const auto resolved = validate_portable_path(
         impl_->workspace_root,
@@ -802,12 +1052,13 @@ std::vector<std::byte> NativeEnvironment::read_binary(std::string_view path) {
 #if defined(__linux__)
     return read_file_linux(impl_->root_descriptor.get(), components);
 #elif defined(_WIN32)
-    const auto resolved = validate_windows_path(
-        impl_->workspace_root,
+    WindowsHandle file = open_windows_file(
+        impl_->root_handle.get(),
         components,
-        false
+        FILE_READ_DATA,
+        FILE_OPEN
     );
-    return read_file_windows(resolved);
+    return read_file_windows(file.get());
 #else
     const auto resolved = validate_portable_path(
         impl_->workspace_root,

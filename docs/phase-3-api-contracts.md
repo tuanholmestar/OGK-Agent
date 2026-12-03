@@ -13,7 +13,7 @@ The following are existing approved constraints, not new decisions in this docum
 
 - ToolRegistry owns registered Tools using `std::unique_ptr`, validates and caches each Tool schema at registration, uses one ToolPolicy for both definitions and execution, filters definitions to permitted Tools, and sorts definitions by name.
 - Execution order is lookup, policy, validation, then execution. The Registry is synchronous and not thread-safe.
-- NativeEnvironment is not a complete sandbox. Linux is the fully supported platform for Phase 3; Windows process execution is not guaranteed equivalent.
+- NativeEnvironment is not a complete sandbox. Linux is the fully supported platform for Phase 3; Windows file operations use handle-relative traversal, while process execution is unavailable.
 - HttpClient has a CurlHttpClient production implementation and a test-only MockHttpClient. OllamaClient keeps its existing constructor and adds a dependency-injection overload accepting `std::unique_ptr<HttpClient>`; internally it stores the dependency in `std::shared_ptr<HttpClient>` to preserve copyability. The public LLMClient interface does not change.
 - MemoryTool uses MemoryStore; SQLiteMemoryStore uses parameterized SQL. MVP memory search uses SQLite LIKE, not FTS5.
 - ClarifyTool uses UserInteraction, does not call `cin` or `cout`, and returns `InteractionUnavailable` when no provider is available.
@@ -155,37 +155,49 @@ not model filesystem security, path traversal checks, symlinks, OS permissions,
 executable allowlists, native process execution, or process-group cleanup.
 Those are not verified by FakeEnvironment tests.
 
-### 3.2. Proposed NativeEnvironment API and behavior
+### 3.2. Approved NativeEnvironment file behavior — D11–D15
 
 NativeEnvironment implements the existing Environment interface. Its
 constructor accepts one workspace root, an executable allowlist, and an
-environment-variable allowlist. Canonicalization rules, allowlist requirements,
-and UTF-8 handling described here remain Proposed unless independently
-approved; this A4.6 approval does not approve additional NativeEnvironment
-behavior.
+environment-variable allowlist. The workspace root must exist, is canonicalized
+during initialization, and must be a directory.
 
-The current implementation preserves raw bytes in `read_binary()` and checks
-UTF-8 in `read_text()`. Error mappings and partial-read behavior remain subject
-to the Proposed/TBD items in Section 3.4.
+Only non-empty relative paths are accepted. Absolute paths, any `..`
+component, and embedded NUL bytes are rejected. Symbolic links and reparse
+points are rejected at each path component. Linux uses descriptor-relative
+operations; Windows opens each component relative to a verified directory
+handle through `NtCreateFile`, rather than checking a path and reopening it.
 
-### 3.3. Proposed process behavior
+`read_binary()` preserves raw bytes and `read_text()` validates UTF-8. Missing
+parent directories are not created. `overwrite=false` uses exclusive creation;
+`overwrite=true` truncates and writes directly. Writes do not provide an atomic
+replacement or rollback guarantee.
 
-Timeouts, byte limits, executable and environment-variable allowlists,
-process-group cleanup, and process-launch behavior described in the existing
-design remain Proposed/TBD and are not approved by D1–D10. The exact timeout
-and output limits, their source of configuration, simultaneous timeout/output
-limit behavior, and error mapping require separate approval.
+### 3.3. Approved process behavior — D16–D18
+
+Executables must be absolute canonical paths in the configured allowlist.
+Arguments are passed separately without a shell. Only allowlisted environment
+variables are passed to the child, whose working directory is the workspace
+root.
+
+A zero timeout selects the 10-second default. Negative timeouts and timeouts
+above 60 seconds are invalid. Each output limit may be zero but cannot exceed
+1 MiB. On Linux, timeout or output-limit termination sends SIGTERM to the
+process group and sends SIGKILL after 100 ms if needed. Process execution is
+currently unavailable on Windows and reports `ResourceUnavailable`.
 
 `ProcessResult` carries byte vectors as required by the existing interface.
 The relationship between captured process output and P3-D50 is described in
-`phase-3-tool-specs.md`; this section does not approve further process behavior.
+`phase-3-tool-specs.md`.
 
-### 3.4. Proposed file behavior and remaining limitations
+### 3.4. Platform limitations
 
-Workspace-root enforcement, path normalization, symlink handling, TOCTOU
-mitigation, parent-directory behavior, write atomicity/rollback, and filesystem
-error mappings remain Proposed/TBD. No file-size limit or additional Native
-security guarantee is approved by D1–D10.
+NativeEnvironment is not a complete sandbox. Linux and Windows file operations
+use handle-relative component traversal to avoid a path-check/reopen TOCTOU
+window. The Windows implementation uses the `NtCreateFile` entry point from
+`ntdll`; supported Windows versions must be verified in CI. The non-Linux,
+non-Windows fallback does not provide that same handle-relative guarantee.
+Windows process execution remains unavailable.
 
 Any NativeEnvironment tests must exercise NativeEnvironment itself. Tests using
 FakeEnvironment verify only the test double and must not be presented as

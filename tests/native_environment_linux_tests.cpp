@@ -1,6 +1,7 @@
 #include <ogk/env/native_environment.hpp>
 
 #include <chrono>
+#include <cerrno>
 #include <csignal>
 #include <cstddef>
 #include <cstdlib>
@@ -16,6 +17,9 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include <sys/types.h>
+#include <unistd.h>
 
 namespace {
 
@@ -222,6 +226,33 @@ int child_main(int argc, char* argv[])
         std::this_thread::sleep_for(5s);
         return 0;
     }
+    if (mode == "--child-sleep-ms" && argc == 3) {
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(std::stoi(argv[2]))
+        );
+        return 0;
+    }
+    if (mode == "--child-current-directory") {
+        std::cout << std::filesystem::current_path().string();
+        std::cout.flush();
+        return 0;
+    }
+    if (mode == "--child-spawn-descendant") {
+        const pid_t descendant = ::fork();
+        if (descendant < 0) {
+            return 3;
+        }
+        if (descendant == 0) {
+            std::signal(SIGTERM, SIG_IGN);
+            const std::string pid = std::to_string(::getpid()) + "\n";
+            (void)::write(STDOUT_FILENO, pid.data(), pid.size());
+            while (true) {
+                (void)::pause();
+            }
+        }
+        std::this_thread::sleep_for(5s);
+        return 0;
+    }
     if (mode == "--child-large-stdout") {
         const std::string output(2 * 1024 * 1024, 'o');
         std::cout.write(output.data(), static_cast<std::streamsize>(output.size()));
@@ -417,6 +448,77 @@ void test_rejects_parent_directory_traversal()
     check(
         read_fixture_file(outside_file) == "protected",
         "A traversal write must not modify the outside file"
+    );
+}
+
+void test_rejects_empty_and_nul_paths()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {}, {});
+    const std::string nul_path("name\0suffix", 11);
+
+    check_environment_error(
+        [&] { (void)environment.read_text(""); },
+        EnvironmentErrorKind::InvalidArgument,
+        "An empty read path should be rejected"
+    );
+    check_environment_error(
+        [&] { (void)environment.read_binary(nul_path); },
+        EnvironmentErrorKind::InvalidArgument,
+        "A binary read path containing NUL should be rejected"
+    );
+    check_environment_error(
+        [&] { environment.write_text(nul_path, "content", false); },
+        EnvironmentErrorKind::InvalidArgument,
+        "A write path containing NUL should be rejected"
+    );
+}
+
+void test_rejects_invalid_workspace_roots()
+{
+    TemporaryWorkspace fixture;
+    check_environment_error(
+        [&] {
+            NativeEnvironment missing(
+                fixture.root() / "missing-workspace",
+                {},
+                {}
+            );
+            (void)missing;
+        },
+        EnvironmentErrorKind::NotFound,
+        "A nonexistent workspace root should be rejected"
+    );
+
+    const auto file_root = fixture.root() / "not-a-directory";
+    write_fixture_file(file_root, "file");
+    check_environment_error(
+        [&] {
+            NativeEnvironment not_directory(file_root, {}, {});
+            (void)not_directory;
+        },
+        EnvironmentErrorKind::InvalidArgument,
+        "A regular file cannot be used as the workspace root"
+    );
+}
+
+void test_canonicalizes_workspace_root()
+{
+    TemporaryWorkspace fixture;
+    write_fixture_file(fixture.root() / "note.txt", "canonical target");
+    const auto root_alias = fixture.base() / "workspace-alias";
+    std::error_code error;
+    std::filesystem::create_directory_symlink(
+        fixture.root(),
+        root_alias,
+        error
+    );
+    check(!error, "Unable to create workspace-root symlink: " + error.message());
+
+    NativeEnvironment environment(root_alias, {}, {});
+    check(
+        environment.read_text("note.txt") == "canonical target",
+        "A symlinked root should resolve to its canonical directory"
     );
 }
 
@@ -617,6 +719,28 @@ void test_rejects_invalid_and_missing_executable_paths()
     );
 }
 
+void test_rejects_invalid_executable_allowlist_entries()
+{
+    TemporaryWorkspace fixture;
+    const auto noncanonical_executable =
+        test_executable.parent_path() / "." / test_executable.filename();
+
+    for (const auto& invalid : {
+             std::filesystem::path("relative-executable"),
+             fixture.root() / "missing-executable",
+             noncanonical_executable
+         }) {
+        check_environment_error(
+            [&] {
+                NativeEnvironment environment(fixture.root(), {invalid}, {});
+                (void)environment;
+            },
+            EnvironmentErrorKind::InvalidArgument,
+            "An invalid executable allowlist entry should be rejected"
+        );
+    }
+}
+
 void test_passes_arguments_without_shell_interpretation()
 {
     TemporaryWorkspace fixture;
@@ -719,6 +843,137 @@ void test_timeout_reports_forced_stop_without_exit_code()
     );
     check(!result.exit_code.has_value(), "A timed-out process has no exit code");
     check(!result.truncated, "A timeout alone does not mean output was truncated");
+}
+
+void test_zero_timeout_uses_default_timeout()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+
+    const ProcessResult result = run_child(
+        environment,
+        {"--child-sleep-ms", "250"},
+        0ms
+    );
+    check(
+        result.stop_reason == ProcessStopReason::Exited &&
+            result.exit_code == 0,
+        "A zero timeout should use the default timeout, not expire immediately"
+    );
+}
+
+void test_rejects_invalid_timeout_bounds()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+
+    check_environment_error(
+        [&] {
+            (void)run_child(environment, {"--child-exit", "0"}, -1ms);
+        },
+        EnvironmentErrorKind::InvalidArgument,
+        "A negative timeout should be rejected"
+    );
+    check_environment_error(
+        [&] {
+            (void)run_child(environment, {"--child-exit", "0"}, 60s + 1ms);
+        },
+        EnvironmentErrorKind::InvalidArgument,
+        "A timeout above 60 seconds should be rejected"
+    );
+    const ProcessResult maximum = run_child(
+        environment,
+        {"--child-exit", "0"},
+        60s
+    );
+    check(
+        maximum.stop_reason == ProcessStopReason::Exited &&
+            maximum.exit_code == 0,
+        "A timeout of exactly 60 seconds should be accepted"
+    );
+}
+
+void test_zero_output_limit_stops_on_first_byte()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+
+    const ProcessResult result = run_child(
+        environment,
+        {"--child-large-stdout"},
+        2s,
+        0,
+        1024
+    );
+    check(
+        result.stop_reason == ProcessStopReason::OutputLimit &&
+            result.stdout_bytes.empty() &&
+            result.truncated,
+        "A zero stdout limit should stop on the first output byte"
+    );
+}
+
+void test_rejects_output_limit_above_one_mib()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+
+    check_environment_error(
+        [&] {
+            (void)run_child(
+                environment,
+                {"--child-exit", "0"},
+                1s,
+                1024U * 1024U + 1U
+            );
+        },
+        EnvironmentErrorKind::InvalidArgument,
+        "An output limit above 1 MiB should be rejected"
+    );
+}
+
+void test_process_uses_workspace_as_working_directory()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+
+    const ProcessResult result = run_child(
+        environment,
+        {"--child-current-directory"}
+    );
+    check(
+        result.stop_reason == ProcessStopReason::Exited &&
+            bytes_as_string(result.stdout_bytes) ==
+                std::filesystem::canonical(fixture.root()).string(),
+        "The child working directory should be the canonical workspace root"
+    );
+}
+
+void test_timeout_cleans_up_process_group_descendants()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+
+    const ProcessResult result = run_child(
+        environment,
+        {"--child-spawn-descendant"},
+        300ms,
+        128,
+        128
+    );
+    check(
+        result.stop_reason == ProcessStopReason::TimedOut,
+        "The process group should be terminated after timeout"
+    );
+
+    const pid_t descendant = static_cast<pid_t>(
+        std::stol(bytes_as_string(result.stdout_bytes))
+    );
+    errno = 0;
+    check(
+        ::kill(descendant, 0) < 0 && errno == ESRCH,
+        "The SIGTERM-resistant descendant should be killed and reaped"
+    );
 }
 
 void test_output_limit_reports_truncation_without_exit_code()
@@ -869,6 +1124,9 @@ int main(int argc, char* argv[])
     run_test("invalid UTF-8 fails without returning text", test_invalid_utf8_fails_without_returning_text);
     run_test("rejects absolute paths", test_rejects_absolute_paths);
     run_test("rejects parent-directory traversal", test_rejects_parent_directory_traversal);
+    run_test("rejects empty and NUL paths", test_rejects_empty_and_nul_paths);
+    run_test("rejects invalid workspace roots", test_rejects_invalid_workspace_roots);
+    run_test("canonicalizes workspace root", test_canonicalizes_workspace_root);
     run_test("rejects symlink to workspace file", test_rejects_symlink_to_workspace_file);
     run_test("rejects symlink to outside workspace", test_rejects_symlink_to_outside_workspace);
     run_test("rejects intermediate symlink on read", test_rejects_intermediate_symlink_on_read);
@@ -877,6 +1135,7 @@ int main(int argc, char* argv[])
     run_test("runs allowlisted executable", test_runs_allowlisted_executable);
     run_test("rejects executable outside allowlist", test_rejects_executable_not_in_allowlist);
     run_test("rejects invalid and missing executable paths", test_rejects_invalid_and_missing_executable_paths);
+    run_test("rejects invalid executable allowlist entries", test_rejects_invalid_executable_allowlist_entries);
     run_test("passes arguments without shell interpretation", test_passes_arguments_without_shell_interpretation);
     run_test("rejects NUL in argument", test_rejects_nul_in_argument);
     run_test("successful process reports exit code", test_successful_process_reports_exit_code);
@@ -884,6 +1143,12 @@ int main(int argc, char* argv[])
     run_test("captures stderr exactly", test_captures_stderr_exactly);
     run_test("returns non-zero exit code", test_returns_nonzero_exit_code);
     run_test("timeout reports forced stop without exit code", test_timeout_reports_forced_stop_without_exit_code);
+    run_test("zero timeout uses default", test_zero_timeout_uses_default_timeout);
+    run_test("rejects invalid timeout bounds", test_rejects_invalid_timeout_bounds);
+    run_test("zero output limit stops on first byte", test_zero_output_limit_stops_on_first_byte);
+    run_test("rejects output limit above 1 MiB", test_rejects_output_limit_above_one_mib);
+    run_test("uses workspace as process working directory", test_process_uses_workspace_as_working_directory);
+    run_test("timeout cleans up process-group descendants", test_timeout_cleans_up_process_group_descendants);
     run_test("output limit reports truncation without exit code", test_output_limit_reports_truncation_without_exit_code);
     run_test("stdout limit is independent of stderr limit", test_stdout_limit_is_independent_of_stderr_limit);
     run_test("stderr limit is independent of stdout limit", test_stderr_limit_is_independent_of_stdout_limit);

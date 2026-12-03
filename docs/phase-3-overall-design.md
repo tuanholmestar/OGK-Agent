@@ -292,7 +292,9 @@ Các thành phần:
 
 Linux là nền tảng được hỗ trợ đầy đủ trong phạm vi Phase 3.
 
-Windows có thể hỗ trợ một số thao tác file; process execution không được cam kết tương đương Linux.
+Windows hỗ trợ file operations bằng cách mở từng path component tương đối với
+directory handle đã được kiểm tra, sử dụng `NtCreateFile`. Process execution
+trên Windows hiện không khả dụng và trả `ResourceUnavailable`.
 
 NativeEnvironment không phải sandbox hoàn chỉnh.
 
@@ -323,11 +325,16 @@ Trên Linux cần xử lý process group, không chỉ process cha.
 - UTF-8 không hợp lệ dẫn đến lỗi `EXECUTION_FAILED`.
 - Dữ liệu nhị phân chỉ được đọc qua API nội bộ phục vụ VisionAnalyzeTool.
 - `write_file` mặc định không overwrite.
+- `overwrite=false` dùng exclusive creation; `overwrite=true` truncate và ghi trực tiếp.
 - Không tự tạo parent directory.
-- Đường dẫn phải được chuẩn hóa và kiểm tra phạm vi truy cập.
-- Cần xử lý `..` và symlink.
+- Workspace root phải tồn tại, là directory và được canonicalize khi khởi tạo.
+- Chỉ nhận relative path không rỗng; từ chối absolute path, `..`, NUL, symlink
+  và reparse point ở từng component.
+- Không có atomic-write hoặc rollback guarantee.
 
-TOCTOU vẫn là giới hạn cần ghi nhận; không tuyên bố NativeEnvironment cung cấp bảo mật sandbox hoàn chỉnh.
+Linux và Windows dùng handle-relative traversal cho file operations để tránh
+race giữa kiểm tra path và mở file. Fallback trên nền tảng khác không cung cấp
+cùng bảo đảm. NativeEnvironment không phải sandbox hoàn chỉnh.
 
 ---
 
@@ -844,7 +851,8 @@ Không bắt đầu implementation trước khi tài liệu thiết kế và int
 6. ToolResultSerializer không thay thế context/token budget management.
 7. SearXNG phụ thuộc cấu hình endpoint và JSON output.
 8. VisionAnalyzeTool phụ thuộc model có khả năng xử lý ảnh.
-9. TOCTOU trong file access vẫn là rủi ro cần ghi nhận.
+9. NativeEnvironment không phải sandbox hoàn chỉnh; fallback ngoài Linux và
+   Windows không có bảo đảm handle-relative như hai nền tảng đó.
 
 ---
 
