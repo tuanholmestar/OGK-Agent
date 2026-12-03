@@ -9,6 +9,7 @@
 #include <ogk/tools/tool_error.hpp>
 #include <ogk/tools/json_schema_validator.hpp>
 #include <ogk/tools/tool_policy.hpp>
+#include <ogk/tools/tool_registry.hpp>
 #include <ogk/tools/tool_result.hpp>
 #include <ogk/tools/tool_errors.hpp>
 
@@ -216,6 +217,94 @@ public:
         return ToolResult::make_success({{"arguments", arguments}});
     }
 };
+
+struct RegistryTestToolState {
+    int parameter_calls = 0;
+    int execute_calls = 0;
+    bool throw_standard_exception = false;
+    bool throw_nonstandard_exception = false;
+    ToolResult result = ToolResult::make_success({{"result", "original"}});
+};
+
+class RegistryTestTool final : public Tool {
+public:
+    RegistryTestTool(
+        string name,
+        json parameters,
+        shared_ptr<RegistryTestToolState> state
+    )
+        : name_(std::move(name)),
+          parameters_(std::move(parameters)),
+          state_(std::move(state))
+    {}
+
+    string_view name() const noexcept override
+    {
+        return name_;
+    }
+
+    string description() const override
+    {
+        return "Registry test tool";
+    }
+
+    json parameters() const override
+    {
+        ++state_->parameter_calls;
+        return parameters_;
+    }
+
+    ToolResult execute(const json&) override
+    {
+        ++state_->execute_calls;
+        if (state_->throw_standard_exception) {
+            throw runtime_error("private implementation detail");
+        }
+        if (state_->throw_nonstandard_exception) {
+            throw 42;
+        }
+        return state_->result;
+    }
+
+private:
+    string name_;
+    json parameters_;
+    shared_ptr<RegistryTestToolState> state_;
+};
+
+json registry_test_schema()
+{
+    return {
+        {"type", "object"},
+        {"properties", {{"value", {{"type", "integer"}}}}},
+        {"required", json::array({"value"})},
+        {"additionalProperties", false}
+    };
+}
+
+void register_registry_test_tool(
+    ToolRegistry& registry,
+    string name,
+    const shared_ptr<RegistryTestToolState>& state,
+    json parameters = registry_test_schema()
+)
+{
+    registry.register_tool(make_unique<RegistryTestTool>(
+        std::move(name),
+        std::move(parameters),
+        state
+    ));
+}
+
+void check_registry_error(const ToolResult& result, ErrorCode expected)
+{
+    check(
+        !result.success() &&
+            result.error().has_value() &&
+            result.error()->code == expected,
+        "ToolRegistry returned the wrong ErrorCode"
+    );
+}
 
 OllamaClientConfig make_test_ollama_config()
 {
@@ -1261,7 +1350,7 @@ int main()
             nullopt,
             nullopt
         };
-        ToolDefinition tool{
+        ogk::llm::ToolDefinition tool{
             "calculator",
             "Calculate expressions",
             json{{"type", "object"}, {"properties", json::object()}}
@@ -2842,6 +2931,375 @@ int main()
         check_tool_config_error(
             [&] { (void)validator.validate(json::array(), schema); },
             "Failed schema validation must not populate the cache"
+        );
+    }, passed, failed);
+
+    run_test("ToolRegistry registers a valid Tool", []()
+    {
+        ToolPolicy policy;
+        policy.set_allowlist({"registry_tool"});
+        ToolRegistry registry(std::move(policy));
+        auto state = make_shared<RegistryTestToolState>();
+
+        register_registry_test_tool(registry, "registry_tool", state);
+
+        const auto definitions = registry.get_definitions();
+        check(
+            definitions.size() == 1 &&
+                definitions.front().name == "registry_tool" &&
+                definitions.front().description == "Registry test tool" &&
+                definitions.front().parameters == registry_test_schema(),
+            "Valid Tool definition was not registered correctly"
+        );
+        check(
+            state->parameter_calls == 1,
+            "Tool parameters should be read once during registration"
+        );
+    }, passed, failed);
+
+    run_test("ToolRegistry rejects a null Tool", []()
+    {
+        ToolRegistry registry;
+        check_tool_config_error(
+            [&] { registry.register_tool(nullptr); },
+            "Registering a null Tool should fail"
+        );
+    }, passed, failed);
+
+    run_test("ToolRegistry rejects duplicate names", []()
+    {
+        ToolPolicy policy;
+        policy.set_allowlist({"registry_tool"});
+        ToolRegistry registry(std::move(policy));
+        auto first_state = make_shared<RegistryTestToolState>();
+        auto second_state = make_shared<RegistryTestToolState>();
+        register_registry_test_tool(registry, "registry_tool", first_state);
+
+        check_tool_config_error(
+            [&] {
+                register_registry_test_tool(
+                    registry,
+                    "registry_tool",
+                    second_state
+                );
+            },
+            "Registering a duplicate Tool name should fail"
+        );
+        const auto definitions = registry.get_definitions();
+        check(
+            definitions.size() == 1 &&
+                first_state->parameter_calls == 1 &&
+                second_state->parameter_calls == 0,
+            "Duplicate registration should leave the existing Tool unchanged"
+        );
+    }, passed, failed);
+
+    run_test("ToolRegistry rejects an invalid schema", []()
+    {
+        ToolRegistry registry;
+        auto state = make_shared<RegistryTestToolState>();
+        const json invalid_schema{
+            {"type", "object"},
+            {"properties", {{"value", {{"type", "string"}, {"pattern", ".*"}}}}}
+        };
+        check_tool_config_error(
+            [&] {
+                register_registry_test_tool(
+                    registry,
+                    "registry_tool",
+                    state,
+                    invalid_schema
+                );
+            },
+            "Unsupported schema keywords should fail registration"
+        );
+    }, passed, failed);
+
+    run_test("Failed Tool registration leaves no partial entry", []()
+    {
+        ToolPolicy policy;
+        policy.set_allowlist({"registry_tool"});
+        ToolRegistry registry(std::move(policy));
+        auto state = make_shared<RegistryTestToolState>();
+        const json invalid_schema{
+            {"type", "object"},
+            {"unexpected_keyword", true}
+        };
+
+        check_tool_config_error(
+            [&] {
+                register_registry_test_tool(
+                    registry,
+                    "registry_tool",
+                    state,
+                    invalid_schema
+                );
+            },
+            "Invalid schema should fail before insertion"
+        );
+        check(
+            registry.get_definitions().empty(),
+            "A Tool with an invalid schema must not remain registered"
+        );
+        register_registry_test_tool(registry, "registry_tool", state);
+        check(
+            registry.get_definitions().size() == 1,
+            "The failed Tool name should be available for a later registration"
+        );
+    }, passed, failed);
+
+    run_test("ToolRegistry default policy denies all Tools", []()
+    {
+        ToolRegistry registry;
+        auto state = make_shared<RegistryTestToolState>();
+        register_registry_test_tool(registry, "registry_tool", state);
+
+        check(
+            registry.get_definitions().empty(),
+            "Default policy should omit every Tool definition"
+        );
+        check_registry_error(
+            registry.execute("registry_tool", {{"value", 1}}),
+            ErrorCode::PermissionDenied
+        );
+    }, passed, failed);
+
+    run_test("ToolRegistry returns definitions for allowed Tools only", []()
+    {
+        ToolPolicy policy;
+        policy.set_allowlist({"allowed_tool"});
+        ToolRegistry registry(std::move(policy));
+        register_registry_test_tool(
+            registry,
+            "allowed_tool",
+            make_shared<RegistryTestToolState>()
+        );
+        register_registry_test_tool(
+            registry,
+            "denied_tool",
+            make_shared<RegistryTestToolState>()
+        );
+
+        const auto definitions = registry.get_definitions();
+        check(
+            definitions.size() == 1 &&
+                definitions.front().name == "allowed_tool",
+            "Denied Tool should not appear in definitions"
+        );
+    }, passed, failed);
+
+    run_test("ToolRegistry reports a missing Tool", []()
+    {
+        ToolRegistry registry;
+        check_registry_error(
+            registry.execute("missing_tool", json::object()),
+            ErrorCode::ResourceNotFound
+        );
+    }, passed, failed);
+
+    run_test("ToolRegistry denies an existing Tool by policy", []()
+    {
+        ToolRegistry registry;
+        register_registry_test_tool(
+            registry,
+            "registry_tool",
+            make_shared<RegistryTestToolState>()
+        );
+
+        check_registry_error(
+            registry.execute("registry_tool", {{"value", 1}}),
+            ErrorCode::PermissionDenied
+        );
+    }, passed, failed);
+
+    run_test("ToolRegistry checks existence before policy", []()
+    {
+        ToolRegistry registry;
+
+        check_registry_error(
+            registry.execute("missing_tool", json::object()),
+            ErrorCode::ResourceNotFound
+        );
+    }, passed, failed);
+
+    run_test("ToolRegistry preserves validation field paths", []()
+    {
+        ToolPolicy policy;
+        policy.set_allowlist({"registry_tool"});
+        ToolRegistry registry(std::move(policy));
+        register_registry_test_tool(
+            registry,
+            "registry_tool",
+            make_shared<RegistryTestToolState>()
+        );
+
+        const ToolResult result = registry.execute(
+            "registry_tool",
+            {{"value", "not an integer"}}
+        );
+        check_registry_error(result, ErrorCode::InvalidArguments);
+        check(
+            result.error()->field_path == optional<string>("/value"),
+            "Validation JSON Pointer was not preserved"
+        );
+    }, passed, failed);
+
+    run_test("ToolRegistry executes an allowed valid Tool", []()
+    {
+        ToolPolicy policy;
+        policy.set_allowlist({"registry_tool"});
+        ToolRegistry registry(std::move(policy));
+        auto state = make_shared<RegistryTestToolState>();
+        register_registry_test_tool(registry, "registry_tool", state);
+
+        const ToolResult result = registry.execute(
+            "registry_tool",
+            {{"value", 7}}
+        );
+        check(
+            result.success() &&
+                result.data() == json{{"result", "original"}} &&
+                state->execute_calls == 1,
+            "Allowed Tool was not executed successfully"
+        );
+    }, passed, failed);
+
+    run_test("ToolRegistry returns a ToolResult unchanged", []()
+    {
+        ToolPolicy policy;
+        policy.set_allowlist({"registry_tool"});
+        ToolRegistry registry(std::move(policy));
+        auto state = make_shared<RegistryTestToolState>();
+        state->result = ToolResult::make_error(
+            ErrorCode::ExecutionFailed,
+            "expected business failure",
+            "/tool/field"
+        );
+        register_registry_test_tool(registry, "registry_tool", state);
+
+        const ToolResult result = registry.execute(
+            "registry_tool",
+            {{"value", 7}}
+        );
+        check(
+            !result.success() &&
+                result.error()->code == ErrorCode::ExecutionFailed &&
+                result.error()->message == "expected business failure" &&
+                result.error()->field_path == optional<string>("/tool/field"),
+            "ToolResult from Tool was modified by the Registry"
+        );
+    }, passed, failed);
+
+    run_test("ToolRegistry maps standard exceptions safely", []()
+    {
+        ToolPolicy policy;
+        policy.set_allowlist({"registry_tool"});
+        ToolRegistry registry(std::move(policy));
+        auto state = make_shared<RegistryTestToolState>();
+        state->throw_standard_exception = true;
+        register_registry_test_tool(registry, "registry_tool", state);
+
+        const ToolResult result = registry.execute(
+            "registry_tool",
+            {{"value", 1}}
+        );
+        check_registry_error(result, ErrorCode::InternalError);
+        check(
+            result.error()->message.find("private implementation detail") ==
+                string::npos,
+            "Raw exception details must not be exposed"
+        );
+    }, passed, failed);
+
+    run_test("ToolRegistry maps non-standard exceptions", []()
+    {
+        ToolPolicy policy;
+        policy.set_allowlist({"registry_tool"});
+        ToolRegistry registry(std::move(policy));
+        auto state = make_shared<RegistryTestToolState>();
+        state->throw_nonstandard_exception = true;
+        register_registry_test_tool(registry, "registry_tool", state);
+
+        check_registry_error(
+            registry.execute("registry_tool", {{"value", 1}}),
+            ErrorCode::InternalError
+        );
+    }, passed, failed);
+
+    run_test("ToolRegistry policy denial prevents execution", []()
+    {
+        ToolRegistry registry;
+        auto state = make_shared<RegistryTestToolState>();
+        register_registry_test_tool(registry, "registry_tool", state);
+
+        check_registry_error(
+            registry.execute("registry_tool", {{"value", 1}}),
+            ErrorCode::PermissionDenied
+        );
+        check(
+            state->execute_calls == 0,
+            "Policy-denied Tool must not execute"
+        );
+    }, passed, failed);
+
+    run_test("ToolRegistry invalid arguments prevent execution", []()
+    {
+        ToolPolicy policy;
+        policy.set_allowlist({"registry_tool"});
+        ToolRegistry registry(std::move(policy));
+        auto state = make_shared<RegistryTestToolState>();
+        register_registry_test_tool(registry, "registry_tool", state);
+
+        check_registry_error(
+            registry.execute("registry_tool", {{"value", "invalid"}}),
+            ErrorCode::InvalidArguments
+        );
+        check(
+            state->execute_calls == 0,
+            "Tool with invalid arguments must not execute"
+        );
+    }, passed, failed);
+
+    run_test("ToolRegistry reuses the schema cached at registration", []()
+    {
+        ToolPolicy policy;
+        policy.set_allowlist({"registry_tool"});
+        ToolRegistry registry(std::move(policy));
+        auto state = make_shared<RegistryTestToolState>();
+        register_registry_test_tool(registry, "registry_tool", state);
+
+        (void)registry.get_definitions();
+        const ToolResult result = registry.execute(
+            "registry_tool",
+            {{"value", 1}}
+        );
+        check(
+            result.success() &&
+                state->parameter_calls == 1,
+            "Definitions or execution fetched parameters again"
+        );
+    }, passed, failed);
+
+    run_test("ToolRegistry denylist overrides its allowlist", []()
+    {
+        ToolPolicy policy;
+        policy.set_allowlist({"registry_tool"});
+        policy.set_denylist({"registry_tool"});
+        ToolRegistry registry(std::move(policy));
+        auto state = make_shared<RegistryTestToolState>();
+        register_registry_test_tool(registry, "registry_tool", state);
+
+        check(
+            registry.get_definitions().empty(),
+            "Denylisted Tool should not appear in definitions"
+        );
+        check_registry_error(
+            registry.execute("registry_tool", {{"value", 1}}),
+            ErrorCode::PermissionDenied
+        );
+        check(
+            state->execute_calls == 0,
+            "Denylisted Tool must not execute"
         );
     }, passed, failed);
 

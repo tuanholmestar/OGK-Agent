@@ -40,6 +40,7 @@ add_library(ogk_agent
     src/tools/tool_error.cpp
     src/tools/json_schema_validator.cpp
     src/tools/tool_policy.cpp
+    src/tools/tool_registry.cpp
     src/tools/tool_result.cpp
 )
 
