@@ -27,6 +27,7 @@ jobs:
             build-essential \
             cmake \
             libcurl4-openssl-dev \
+            libsqlite3-dev \
             nlohmann-json3-dev \
             libssl-dev \
             python3

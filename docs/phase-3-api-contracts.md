@@ -387,6 +387,10 @@ MVP search uses SQLite LIKE; FTS5 is not required. The exact matching semantics 
 
 Those candidates are not Approved. Empty query behavior, tags filtering, transaction boundaries, schema migration, storage errors, and result-limit enforcement remain TBD. Proposed save/search tests cover persistence, tags, literal wildcard characters, case behavior, ordering ties, limit, empty query, duplicate content, and database failure.
 
+### 5.3. Initial SQLiteMemoryStore implementation assumptions
+
+The initial implementation uses a filesystem database path supplied to `SQLiteMemoryStore`. It preserves tag order, duplicates, empty tags, and tag bytes; each save is performed in one SQLite transaction. A zero search limit returns no results, while an empty query matches all records. Database failures are reported with `std::runtime_error`. These are implementation assumptions for this task, not new Approved API decisions; schema migration remains out of scope.
+
 ## 6. UserInteraction
 
 ### 6.1. Proposed abstraction

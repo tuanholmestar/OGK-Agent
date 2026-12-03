@@ -30,11 +30,15 @@ endif()
 # HTTP dependency
 find_package(CURL REQUIRED)
 
+# SQLite dependency
+find_package(SQLite3 REQUIRED)
+
 # Main library
 add_library(ogk_agent
     src/env/native_environment.cpp
     src/infrastructure/curl_http_client.cpp
     src/infrastructure/http_client.cpp
+    src/infrastructure/sqlite_memory_store.cpp
     src/llm/llm_errors.cpp
     src/llm/ollama_client.cpp
     src/tools/tool_error.cpp
@@ -61,6 +65,7 @@ target_link_libraries(ogk_agent
         nlohmann_json::nlohmann_json
     PRIVATE
         CURL::libcurl
+        SQLite::SQLite3
         ogk_agent_options
 )
 
@@ -88,6 +93,21 @@ if(BUILD_TESTING)
     add_test(
         NAME ogk_unit_tests
         COMMAND ogk_unit_tests
+    )
+
+    # MemoryStore Tests
+    add_executable(ogk_memory_store_tests
+        tests/memory_store_tests.cpp
+    )
+
+    target_link_libraries(ogk_memory_store_tests
+        PRIVATE
+            ogk_agent
+    )
+
+    add_test(
+        NAME ogk_memory_store_tests
+        COMMAND ogk_memory_store_tests
     )
 
 
