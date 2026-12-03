@@ -1157,3 +1157,146 @@ Quy định:
 
 **End of Section 2 – ToolPolicy & JSON Schema Validator**
 
+---
+
+# Section 3 – Environment Abstraction & FakeEnvironment
+
+**Version:** 1.0
+**Status:** Approved — A4.6 decisions D1–D10
+**Scope:** Existing Environment interface and its test-only FakeEnvironment
+
+## 3.1. Environment interface
+
+The existing public interface in `include/ogk/env/environment.hpp` is
+preserved. A4.6 does not change its signatures, error types, or production
+semantics.
+
+```cpp
+namespace ogk::env {
+
+enum class EnvironmentErrorKind {
+    InvalidArgument,
+    PermissionDenied,
+    NotFound,
+    ResourceUnavailable,
+    ExecutionFailed
+};
+
+class EnvironmentError : public std::exception {
+public:
+    EnvironmentError(EnvironmentErrorKind kind, std::string message);
+
+    [[nodiscard]]
+    EnvironmentErrorKind kind() const noexcept;
+
+    const char* what() const noexcept override;
+};
+
+enum class ProcessStopReason {
+    Exited,
+    TimedOut,
+    OutputLimit,
+    Signaled
+};
+
+struct ProcessRequest {
+    std::string executable;
+    std::vector<std::string> arguments;
+    std::chrono::milliseconds timeout;
+    std::size_t stdout_limit_bytes;
+    std::size_t stderr_limit_bytes;
+};
+
+struct ProcessResult {
+    ProcessStopReason stop_reason = ProcessStopReason::Exited;
+    std::optional<int> exit_code;
+    std::optional<int> signal_number;
+    std::vector<std::byte> stdout_bytes;
+    std::vector<std::byte> stderr_bytes;
+    bool truncated = false;
+};
+
+class Environment {
+public:
+    virtual ~Environment() = default;
+
+    [[nodiscard]]
+    virtual std::string read_text(std::string_view path) = 0;
+
+    virtual void write_text(
+        std::string_view path,
+        std::string_view content,
+        bool overwrite
+    ) = 0;
+
+    [[nodiscard]]
+    virtual std::vector<std::byte> read_binary(
+        std::string_view path
+    ) = 0;
+
+    [[nodiscard]]
+    virtual ProcessResult run_process(
+        const ProcessRequest& request
+    ) = 0;
+};
+
+}
+```
+
+`ProcessStopReason::Signaled` and `ProcessResult::signal_number` are retained.
+Binary data, including captured process output, uses
+`std::vector<std::byte>`. No other process result interpretation or Native
+error mapping is approved by this section.
+
+## 3.2. FakeEnvironment
+
+`FakeEnvironment` is a test double in `ogk::env::testing`, implemented under
+`tests/support`. It is not linked into the production library. Its text and
+binary contents remain in separate
+`std::unordered_map<std::string, ...>` stores. Paths are used as exact string
+keys; the fake does not normalize or canonicalize them.
+
+File operation errors can be configured independently for `read_text`,
+`write_text`, and `read_binary`, using the existing `EnvironmentError` and
+`EnvironmentErrorKind`. Each configured error has a corresponding clear
+operation and affects only that file operation.
+
+`FakeEnvironment::CallCounters` records the number of calls to `read_text`,
+`write_text`, `read_binary`, and `run_process`, including failed operations.
+`call_counters()` reads the counters and `reset_call_counters()` resets only
+the counters.
+
+`process_request_history()` exposes a read-only sequence of the complete
+`ProcessRequest` values passed to `run_process`, in call order. Each request
+retains its executable, ordered arguments, timeout, and both output limits.
+`reset_call_history()` clears this history and all call counters; it does not
+clear file contents, configured file errors, queued process outcomes, or
+legacy process configuration.
+
+Process outcomes can be queued with `enqueue_process_result()` and
+`enqueue_process_error()`. Each `run_process()` consumes at most one queued
+`ProcessResult` or `EnvironmentError`, in enqueue order. Queued outcomes take
+precedence over the existing persistent `set_process_result()` and
+`set_process_error()` configuration. Those existing setters remain supported
+and clear the queue when called. When no queued outcome or persistent legacy
+configuration is available, `run_process()` throws
+`EnvironmentErrorKind::ExecutionFailed`; it does not invent a successful
+result. `clear_process_outcomes()` clears only the queue.
+
+FakeEnvironment performs no real filesystem or process operations and does
+not model path traversal protections, symlinks, filesystem permissions,
+executable allowlists, native process behavior, or process-group cleanup.
+Passing a FakeEnvironment unit test is not evidence that NativeEnvironment is
+secure or behaves identically to an operating-system implementation.
+
+## 3.3. Responsibility boundaries
+
+- `Environment` defines the unchanged abstraction and its public data types.
+- `FakeEnvironment` provides controllable in-memory state and outcomes for
+  unit tests only.
+- `NativeEnvironment` remains responsible for real filesystem and process
+  operations. A4.6 does not modify it or approve additional security,
+  platform, limit, or error-mapping behavior.
+
+**End of Section 3 – Environment Abstraction & FakeEnvironment**
+

@@ -918,6 +918,549 @@ int main()
         );
     }, passed, failed);
 
+    run_test("FakeEnvironment injects and clears file operation errors", []()
+    {
+        FakeEnvironment environment;
+        environment.add_text_file("note.txt", "original");
+        environment.add_binary_file("image.bin", {byte{0x41}});
+        environment.set_read_text_error(
+            EnvironmentErrorKind::PermissionDenied,
+            "read text denied"
+        );
+        environment.set_write_text_error(
+            EnvironmentErrorKind::ExecutionFailed,
+            "write text failed"
+        );
+        environment.set_read_binary_error(
+            EnvironmentErrorKind::ResourceUnavailable,
+            "read binary unavailable"
+        );
+
+        check_environment_error(
+            [&] { (void)environment.read_text("note.txt"); },
+            EnvironmentErrorKind::PermissionDenied,
+            "Configured read_text error should be thrown"
+        );
+        check_environment_error(
+            [&] { environment.write_text("note.txt", "changed", true); },
+            EnvironmentErrorKind::ExecutionFailed,
+            "Configured write_text error should be thrown"
+        );
+        check_environment_error(
+            [&] { (void)environment.read_binary("image.bin"); },
+            EnvironmentErrorKind::ResourceUnavailable,
+            "Configured read_binary error should be thrown"
+        );
+
+        environment.clear_read_text_error();
+        environment.clear_write_text_error();
+        environment.clear_read_binary_error();
+
+        check(
+            environment.read_text("note.txt") == "original",
+            "Clearing read_text error should restore file reads"
+        );
+        environment.write_text("note.txt", "changed", true);
+        check(
+            environment.get_written_file("note.txt") == "changed",
+            "Clearing write_text error should restore file writes"
+        );
+        check(
+            environment.read_binary("image.bin") == vector<byte>{byte{0x41}},
+            "Clearing read_binary error should restore binary reads"
+        );
+    }, passed, failed);
+
+    run_test("FakeEnvironment file errors are operation-specific", []()
+    {
+        FakeEnvironment environment;
+        environment.add_text_file("note.txt", "text");
+        environment.add_binary_file("image.bin", {byte{0x42}});
+        environment.set_read_text_error(
+            EnvironmentErrorKind::PermissionDenied,
+            "text read denied"
+        );
+
+        environment.write_text("new.txt", "written", false);
+        check(
+            environment.read_binary("image.bin") == vector<byte>{byte{0x42}},
+            "read_text error should not affect other operations"
+        );
+        check(
+            environment.get_written_file("new.txt") == "written",
+            "read_text error should not affect write_text"
+        );
+        check_environment_error(
+            [&] { (void)environment.read_text("note.txt"); },
+            EnvironmentErrorKind::PermissionDenied,
+            "Configured error should still apply to read_text"
+        );
+    }, passed, failed);
+
+    run_test("FakeEnvironment preserves binary file bytes on round-trip", []()
+    {
+        FakeEnvironment environment;
+        const vector<byte> expected{
+            byte{0x00},
+            byte{0x7F},
+            byte{0x80},
+            byte{0xFF}
+        };
+
+        environment.add_binary_file("roundtrip.bin", expected);
+
+        check(
+            environment.read_binary("roundtrip.bin") == expected,
+            "Binary file storage should preserve every byte"
+        );
+    }, passed, failed);
+
+    run_test("FakeEnvironment treats paths as exact keys", []()
+    {
+        FakeEnvironment environment;
+        environment.add_text_file("folder/../note.txt", "literal path");
+        environment.add_text_file("note.txt", "different path");
+
+        check(
+            environment.read_text("folder/../note.txt") == "literal path" &&
+                environment.read_text("note.txt") == "different path",
+            "FakeEnvironment must not normalize paths"
+        );
+    }, passed, failed);
+
+    run_test("FakeEnvironment call counters track successful operations", []()
+    {
+        FakeEnvironment environment;
+        environment.add_text_file("note.txt", "text");
+        environment.add_binary_file("image.bin", {byte{0x43}});
+        environment.enqueue_process_result({});
+
+        const auto initial = environment.call_counters();
+        check(
+            initial.read_text == 0 &&
+                initial.write_text == 0 &&
+                initial.read_binary == 0 &&
+                initial.run_process == 0,
+            "Call counters should start at zero"
+        );
+
+        (void)environment.read_text("note.txt");
+        const auto after_read = environment.call_counters();
+        check(
+            after_read.read_text == 1 &&
+                after_read.write_text == 0 &&
+                after_read.read_binary == 0 &&
+                after_read.run_process == 0,
+            "Operations not called should not increment their counters"
+        );
+        environment.write_text("new.txt", "new", false);
+        (void)environment.read_binary("image.bin");
+        (void)environment.run_process({
+            "test-executable",
+            {},
+            chrono::milliseconds(100),
+            128,
+            256
+        });
+
+        const auto counts = environment.call_counters();
+        check(
+            counts.read_text == 1 &&
+                counts.write_text == 1 &&
+                counts.read_binary == 1 &&
+                counts.run_process == 1,
+            "Each successful operation should increment its own counter"
+        );
+    }, passed, failed);
+
+    run_test("FakeEnvironment counts failed operations", []()
+    {
+        FakeEnvironment environment;
+
+        check_environment_error(
+            [&] { (void)environment.read_text("missing.txt"); },
+            EnvironmentErrorKind::NotFound,
+            "Missing text read should fail"
+        );
+        environment.add_text_file("existing.txt", "original");
+        check_environment_error(
+            [&] {
+                environment.write_text("existing.txt", "changed", false);
+            },
+            EnvironmentErrorKind::ExecutionFailed,
+            "Disallowed overwrite should fail"
+        );
+        check_environment_error(
+            [&] { (void)environment.read_binary("missing.bin"); },
+            EnvironmentErrorKind::NotFound,
+            "Missing binary read should fail"
+        );
+        check_environment_error(
+            [&] {
+                (void)environment.run_process({
+                    "not-run",
+                    {"argument"},
+                    chrono::milliseconds(50),
+                    64,
+                    96
+                });
+            },
+            EnvironmentErrorKind::ExecutionFailed,
+            "Unconfigured process should fail"
+        );
+
+        const auto counts = environment.call_counters();
+        check(
+            counts.read_text == 1 &&
+                counts.write_text == 1 &&
+                counts.read_binary == 1 &&
+                counts.run_process == 1,
+            "Failed operations should still increment their counters"
+        );
+        check(
+            environment.process_request_history().size() == 1,
+            "Failed process request should still be recorded"
+        );
+    }, passed, failed);
+
+    run_test("FakeEnvironment resets counters without clearing history", []()
+    {
+        FakeEnvironment environment;
+        environment.add_text_file("note.txt", "text");
+        environment.enqueue_process_result({});
+        (void)environment.read_text("note.txt");
+        (void)environment.run_process({
+            "test-executable",
+            {},
+            chrono::milliseconds(20),
+            32,
+            48
+        });
+
+        environment.reset_call_counters();
+
+        const auto counts = environment.call_counters();
+        check(
+            counts.read_text == 0 &&
+                counts.write_text == 0 &&
+                counts.read_binary == 0 &&
+                counts.run_process == 0,
+            "reset_call_counters should clear all counters"
+        );
+        check(
+            environment.process_request_history().size() == 1 &&
+                environment.read_text("note.txt") == "text",
+            "Resetting counters should preserve request history and files"
+        );
+    }, passed, failed);
+
+    run_test("FakeEnvironment records complete process requests in order", []()
+    {
+        FakeEnvironment environment;
+        const ProcessRequest first{
+            "first-executable",
+            {"--mode", "fast", "argument"},
+            chrono::milliseconds(125),
+            512,
+            1024
+        };
+        const ProcessRequest second{
+            "second-executable",
+            {"one", "two"},
+            chrono::milliseconds(750),
+            2048,
+            4096
+        };
+        environment.enqueue_process_result({});
+        environment.enqueue_process_result({});
+        (void)environment.run_process(first);
+        (void)environment.run_process(second);
+
+        const auto& history = environment.process_request_history();
+        check(
+            history.size() == 2 &&
+                history[0].executable == first.executable &&
+                history[0].arguments == first.arguments &&
+                history[0].timeout == first.timeout &&
+                history[0].stdout_limit_bytes == first.stdout_limit_bytes &&
+                history[0].stderr_limit_bytes == first.stderr_limit_bytes &&
+                history[1].executable == second.executable &&
+                history[1].arguments == second.arguments &&
+                history[1].timeout == second.timeout &&
+                history[1].stdout_limit_bytes == second.stdout_limit_bytes &&
+                history[1].stderr_limit_bytes == second.stderr_limit_bytes,
+            "Process request history should preserve all fields and ordering"
+        );
+        check(
+            history[0].arguments[0] == "--mode" &&
+                history[0].arguments[1] == "fast" &&
+                history[0].arguments[2] == "argument",
+            "Arguments should retain their original order"
+        );
+    }, passed, failed);
+
+    run_test("FakeEnvironment queues all process stop reasons", []()
+    {
+        FakeEnvironment environment;
+        const array<ProcessResult, 5> expected{{
+            {
+                ProcessStopReason::Exited,
+                0,
+                nullopt,
+                {byte{0x41}},
+                {},
+                false
+            },
+            {
+                ProcessStopReason::Exited,
+                7,
+                nullopt,
+                {},
+                {byte{0x42}},
+                false
+            },
+            {
+                ProcessStopReason::TimedOut,
+                nullopt,
+                nullopt,
+                {},
+                {},
+                false
+            },
+            {
+                ProcessStopReason::OutputLimit,
+                nullopt,
+                nullopt,
+                {byte{0x43}},
+                {},
+                true
+            },
+            {
+                ProcessStopReason::Signaled,
+                nullopt,
+                9,
+                {},
+                {byte{0x44}},
+                false
+            }
+        }};
+
+        for (const ProcessResult& result : expected) {
+            environment.enqueue_process_result(result);
+        }
+
+        for (const ProcessResult& result : expected) {
+            const ProcessResult actual = environment.run_process({
+                "test-executable",
+                {},
+                chrono::milliseconds(100),
+                128,
+                128
+            });
+            check(
+                actual.stop_reason == result.stop_reason &&
+                    actual.exit_code == result.exit_code &&
+                    actual.signal_number == result.signal_number &&
+                    actual.stdout_bytes == result.stdout_bytes &&
+                    actual.stderr_bytes == result.stderr_bytes &&
+                    actual.truncated == result.truncated,
+                "Queued ProcessResult should be returned unchanged in order"
+            );
+        }
+    }, passed, failed);
+
+    run_test("FakeEnvironment queues process results and errors in order", []()
+    {
+        FakeEnvironment environment;
+        const ProcessResult first{
+            ProcessStopReason::Exited,
+            0,
+            nullopt,
+            {},
+            {},
+            false
+        };
+        const ProcessResult last{
+            ProcessStopReason::Exited,
+            3,
+            nullopt,
+            {},
+            {},
+            false
+        };
+        environment.enqueue_process_result(first);
+        environment.enqueue_process_error(
+            EnvironmentErrorKind::PermissionDenied,
+            "queued process error"
+        );
+        environment.enqueue_process_result(last);
+        const ProcessRequest request{
+            "test-executable",
+            {"arg"},
+            chrono::milliseconds(100),
+            128,
+            128
+        };
+
+        const ProcessResult actual_first = environment.run_process(request);
+        check(
+            actual_first.exit_code == first.exit_code,
+            "First queued result should be returned first"
+        );
+        check_environment_error(
+            [&] { (void)environment.run_process(request); },
+            EnvironmentErrorKind::PermissionDenied,
+            "Queued EnvironmentError should be thrown in sequence"
+        );
+        const ProcessResult actual_last = environment.run_process(request);
+        check(
+            actual_last.exit_code == last.exit_code &&
+                environment.call_counters().run_process == 3 &&
+                environment.process_request_history().size() == 3,
+            "Queue should continue after an error and record every request"
+        );
+    }, passed, failed);
+
+    run_test("FakeEnvironment queue preserves legacy process fallback", []()
+    {
+        FakeEnvironment environment;
+        const ProcessResult queued{
+            ProcessStopReason::Exited,
+            0,
+            nullopt,
+            {},
+            {},
+            false
+        };
+        const ProcessResult fallback{
+            ProcessStopReason::Exited,
+            5,
+            nullopt,
+            {},
+            {},
+            false
+        };
+        environment.set_process_result(fallback);
+        environment.enqueue_process_result(queued);
+
+        check(
+            environment.run_process({
+                "test-executable",
+                {},
+                chrono::milliseconds(100),
+                128,
+                128
+            }).exit_code == optional<int>(0),
+            "Queued outcome should take precedence over legacy configuration"
+        );
+        check(
+            environment.run_process({
+                "test-executable",
+                {},
+                chrono::milliseconds(100),
+                128,
+                128
+            }).exit_code == optional<int>(5),
+            "Legacy configured result should remain the fallback"
+        );
+    }, passed, failed);
+
+    run_test("FakeEnvironment empty process queue fails deterministically", []()
+    {
+        FakeEnvironment environment;
+        check_environment_error(
+            [&] {
+                (void)environment.run_process({
+                    "not-run",
+                    {},
+                    chrono::milliseconds(100),
+                    128,
+                    128
+                });
+            },
+            EnvironmentErrorKind::ExecutionFailed,
+            "Empty process queue should report ExecutionFailed"
+        );
+        check(
+            environment.call_counters().run_process == 1 &&
+                environment.process_request_history().size() == 1,
+            "Empty-queue failure should still count and record the request"
+        );
+    }, passed, failed);
+
+    run_test("FakeEnvironment resets call history without clearing state", []()
+    {
+        FakeEnvironment environment;
+        environment.add_text_file("note.txt", "retained text");
+        environment.add_binary_file("image.bin", {byte{0x45}});
+        environment.set_read_text_error(
+            EnvironmentErrorKind::PermissionDenied,
+            "retained read error"
+        );
+        environment.enqueue_process_result({
+            ProcessStopReason::Exited,
+            1,
+            nullopt,
+            {},
+            {},
+            false
+        });
+        environment.enqueue_process_result({
+            ProcessStopReason::Exited,
+            2,
+            nullopt,
+            {},
+            {},
+            false
+        });
+        const ProcessRequest request{
+            "test-executable",
+            {"first"},
+            chrono::milliseconds(100),
+            128,
+            128
+        };
+        check_environment_error(
+            [&] { (void)environment.read_text("note.txt"); },
+            EnvironmentErrorKind::PermissionDenied,
+            "Configured file error should be active before reset"
+        );
+        check(
+            environment.run_process(request).exit_code == optional<int>(1),
+            "First queued result should be consumed before reset"
+        );
+
+        environment.reset_call_history();
+
+        const auto reset_counts = environment.call_counters();
+        check(
+            reset_counts.read_text == 0 &&
+                reset_counts.write_text == 0 &&
+                reset_counts.read_binary == 0 &&
+                reset_counts.run_process == 0 &&
+                environment.process_request_history().empty(),
+            "reset_call_history should clear only counters and request history"
+        );
+        check(
+            environment.read_binary("image.bin") == vector<byte>{byte{0x45}},
+            "Resetting history should preserve binary storage"
+        );
+        check_environment_error(
+            [&] { (void)environment.read_text("note.txt"); },
+            EnvironmentErrorKind::PermissionDenied,
+            "Resetting history should preserve configured file errors"
+        );
+        check(
+            environment.run_process(request).exit_code == optional<int>(2),
+            "Resetting history should preserve remaining process outcomes"
+        );
+        check(
+            environment.process_request_history().size() == 1 &&
+                environment.call_counters().run_process == 1,
+            "Calls after reset should start a fresh history"
+        );
+    }, passed, failed);
+
 
     // Test 28: HttpClientError preserves every error kind and message.
     run_test("HttpClientError kinds and messages", []()

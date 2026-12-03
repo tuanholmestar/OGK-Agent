@@ -106,61 +106,90 @@ Duplicate-registration exception type and replacement semantics remain Proposed.
 
 ## 3. Environment and NativeEnvironment
 
-### 3.1. Environment interface and NativeEnvironment API
+### 3.1. Approved A4.6 contract — D1–D10
 
-The existing `Environment` interface and its public types remain unchanged. In
-particular, `ProcessStopReason` includes `Signaled`, and `ProcessResult`
-includes `signal_number`, in addition to the other fields declared in
-`include/ogk/env/environment.hpp`.
+This subsection records the approved Environment and FakeEnvironment decisions
+D1–D10. The document remains a Design Draft overall. NativeEnvironment details
+in Sections 3.2–3.4 remain Proposed or TBD unless explicitly identified as an
+existing interface constraint.
 
-`NativeEnvironment` implements the existing interface. Its constructor accepts
-one workspace root, an executable allowlist, and an environment-variable
-allowlist. The workspace root is canonicalized once at construction. The
-executable allowlist contains absolute canonical paths; environment variables
-must be explicitly allowlisted before a process implementation may expose
-them.
+The public `Environment` interface and its existing signatures are unchanged:
+`read_text`, `write_text`, `read_binary`, and `run_process`. The existing
+`EnvironmentError` and `EnvironmentErrorKind` are also retained. The complete
+interface and public data types are specified in Section 3 of the Approved
+Interface Specification.
 
-`read_binary()` preserves raw bytes. `read_text()` validates UTF-8 and fails
-with `ExecutionFailed` for invalid input; it does not return partial content
-when a read or validation fails.
+`ProcessRequest` retains its executable, ordered argument vector, timeout,
+stdout limit, and stderr limit. `ProcessResult` retains its stop reason,
+optional exit code, optional `signal_number`, stdout and stderr byte vectors,
+and truncation flag. `ProcessStopReason` includes `Exited`, `TimedOut`,
+`OutputLimit`, and `Signaled`. Binary data continues to use
+`std::vector<std::byte>`.
 
-### 3.2. Process behavior
+`FakeEnvironment` remains a test-only implementation in
+`ogk::env::testing`; it is not part of the production library. It retains
+separate text and binary `std::unordered_map` storage and uses the exact path
+string as the key without normalization or canonicalization. It does not
+access the real filesystem.
 
-The approved design limits are a 10-second default timeout, a 60-second
-maximum timeout, and 1 MiB maximum for each output stream. Executable and argv
-remain separate; arbitrary shell command strings are prohibited. The
-executable allowlist contains absolute canonical paths, and environment
-variables are explicitly allowlisted. On Linux, timeout/output-limit
-termination must clean up the process group, not only the parent.
+The FakeEnvironment test-support contract is:
 
-Proposed API choice: timeout and byte limits are supplied by trusted Tool/Environment configuration, not by `exec` arguments. `exec` has no timeout field in its proposed JSON Schema. The configured timeout must be greater than zero and at most 60 seconds; the default is 10 seconds.
+- Operation-specific injected `EnvironmentError` values are supported for
+  `read_text`, `write_text`, and `read_binary`. Each operation's configured
+  error is independent and can be cleared independently.
+- `CallCounters` records `read_text`, `write_text`, `read_binary`, and
+  `run_process`, including calls that fail. Counters can be read and reset.
+- `process_request_history()` retains each complete request in call order.
+  `reset_call_history()` clears both counters and request history only.
+- Process outcomes can be queued as either `ProcessResult` or
+  `EnvironmentError`; each `run_process` consumes at most one queued outcome.
+  Queued outcomes take precedence over the existing persistent
+  `set_process_result` / `set_process_error` configuration. When no queued
+  outcome or legacy configuration is available, `run_process` throws
+  `EnvironmentErrorKind::ExecutionFailed`.
+- Resetting call history does not clear stored files, injected file errors,
+  queued process outcomes, or legacy process configuration.
 
-`ProcessResult` carries raw bytes so ExecTool can apply P3-D50. The proposed behavior for output validation and termination is detailed in `phase-3-tool-specs.md`. Exit code is absent when the process is forcibly terminated before a normal exit.
+FakeEnvironment is a test double for Environment-dependent unit tests. It does
+not model filesystem security, path traversal checks, symlinks, OS permissions,
+executable allowlists, native process execution, or process-group cleanup.
+Those are not verified by FakeEnvironment tests.
 
-### 3.3. File behavior and remaining limitations
+### 3.2. Proposed NativeEnvironment API and behavior
 
-NativeEnvironment uses exactly one canonicalized workspace root. File paths
-must be relative. Absolute paths, any `..` component, and symlinks in any path
-component are rejected; file operations must remain below the workspace root.
-Linux implementations use descriptor-relative operations and `O_NOFOLLOW`
-where appropriate. TOCTOU remains a documented limitation; NativeEnvironment
-is not a complete security sandbox.
+NativeEnvironment implements the existing Environment interface. Its
+constructor accepts one workspace root, an executable allowlist, and an
+environment-variable allowlist. Canonicalization rules, allowlist requirements,
+and UTF-8 handling described here remain Proposed unless independently
+approved; this A4.6 approval does not approve additional NativeEnvironment
+behavior.
 
-`read_text()` returns UTF-8 text and maps invalid UTF-8 to `ExecutionFailed`.
-It does not return partial content if reading or UTF-8 validation fails.
-`read_binary()` preserves the exact bytes read.
+The current implementation preserves raw bytes in `read_binary()` and checks
+UTF-8 in `read_text()`. Error mappings and partial-read behavior remain subject
+to the Proposed/TBD items in Section 3.4.
 
-Writes do not create missing parent directories. With `overwrite=false`, a
-write creates the target only if it does not already exist. With
-`overwrite=true`, an existing target may be overwritten; atomicity and
-rollback are not guaranteed. The `overwrite` argument is applied by the Tool,
-not by JSON Schema defaults.
+### 3.3. Proposed process behavior
 
-Exact file-error mappings and process-launch error classification remain
-unspecified. TOCTOU and platform-specific process guarantees beyond the
-existing Linux support statement remain limitations.
+Timeouts, byte limits, executable and environment-variable allowlists,
+process-group cleanup, and process-launch behavior described in the existing
+design remain Proposed/TBD and are not approved by D1–D10. The exact timeout
+and output limits, their source of configuration, simultaneous timeout/output
+limit behavior, and error mapping require separate approval.
 
-Proposed tests include text read/write using FakeEnvironment; invalid UTF-8 read; missing/out-of-scope paths; overwrite on/off; absent parent directory; binary image read; process exit, timeout, output cap, invalid UTF-8 output, and process-group cleanup on Linux.
+`ProcessResult` carries byte vectors as required by the existing interface.
+The relationship between captured process output and P3-D50 is described in
+`phase-3-tool-specs.md`; this section does not approve further process behavior.
+
+### 3.4. Proposed file behavior and remaining limitations
+
+Workspace-root enforcement, path normalization, symlink handling, TOCTOU
+mitigation, parent-directory behavior, write atomicity/rollback, and filesystem
+error mappings remain Proposed/TBD. No file-size limit or additional Native
+security guarantee is approved by D1–D10.
+
+Any NativeEnvironment tests must exercise NativeEnvironment itself. Tests using
+FakeEnvironment verify only the test double and must not be presented as
+evidence of filesystem or process security.
 
 ## 4. HttpClient — Approved Module A Contract
 
