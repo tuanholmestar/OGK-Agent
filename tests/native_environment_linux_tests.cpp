@@ -1,4 +1,5 @@
 #include <ogk/env/native_environment.hpp>
+#include <ogk/tools/read_file_tool.hpp>
 
 #include <chrono>
 #include <cerrno>
@@ -30,6 +31,7 @@ using ogk::env::NativeEnvironment;
 using ogk::env::ProcessRequest;
 using ogk::env::ProcessResult;
 using ogk::env::ProcessStopReason;
+using ogk::tools::ReadFileTool;
 
 std::filesystem::path test_executable;
 int total_tests = 0;
@@ -297,6 +299,21 @@ void test_reads_text_file()
     check(
         environment.read_text("note.txt") == "text content",
         "read_text should return the complete UTF-8 file content"
+    );
+}
+
+void test_read_file_tool_uses_native_environment()
+{
+    TemporaryWorkspace fixture;
+    write_fixture_file(fixture.root() / "note.txt", "native tool content");
+    NativeEnvironment environment(fixture.root(), {}, {});
+    ReadFileTool tool(environment);
+
+    const auto result = tool.execute({{"path", "note.txt"}});
+    check(
+        result.success() &&
+            result.data() == nlohmann::json{{"content", "native tool content"}},
+        "ReadFileTool should use NativeEnvironment for real workspace reads"
     );
 }
 
@@ -1115,6 +1132,10 @@ int main(int argc, char* argv[])
     }
 
     run_test("reads text file", test_reads_text_file);
+    run_test(
+        "ReadFileTool reads through NativeEnvironment",
+        test_read_file_tool_uses_native_environment
+    );
     run_test("missing text file reports NotFound", test_missing_text_file_reports_not_found);
     run_test("reads binary bytes unchanged", test_reads_binary_bytes_unchanged);
     run_test("writes a new file", test_writes_new_file);

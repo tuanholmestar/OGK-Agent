@@ -2708,6 +2708,48 @@ int main()
         );
     }, passed, failed);
 
+    run_test("Registry integrates policy, schema, and FakeEnvironment tool", []()
+    {
+        FakeEnvironment environment;
+        environment.add_text_file("guide.txt", "Use the configured environment");
+
+        ToolPolicy policy;
+        policy.set_allowlist({"read_file"});
+        ToolRegistry registry(std::move(policy));
+        registry.register_tool(make_unique<ReadFileTool>(environment));
+
+        const ToolResult valid = registry.execute(
+            "read_file",
+            {{"path", "guide.txt"}}
+        );
+        const ToolResult invalid = registry.execute(
+            "read_file",
+            {{"path", "guide.txt"}, {"unexpected", true}}
+        );
+
+        ToolPolicy denied_policy;
+        denied_policy.set_allowlist({"read_file"});
+        denied_policy.set_denylist({"read_file"});
+        ToolRegistry denied_registry(std::move(denied_policy));
+        denied_registry.register_tool(make_unique<ReadFileTool>(environment));
+        const ToolResult denied = denied_registry.execute(
+            "read_file",
+            {{"path", "guide.txt"}}
+        );
+
+        check(
+            valid.success() &&
+                valid.data() ==
+                    json{{"content", "Use the configured environment"}} &&
+                !invalid.success() &&
+                invalid.error()->code == ErrorCode::InvalidArguments &&
+                !denied.success() &&
+                denied.error()->code == ErrorCode::PermissionDenied &&
+                environment.call_counters().read_text == 1,
+            "Registry should validate and authorize before tool/environment calls"
+        );
+    }, passed, failed);
+
     run_test("WriteFileTool creates UTF-8 and empty text files", []()
     {
         FakeEnvironment environment;
@@ -5664,6 +5706,37 @@ int main()
                 result.budget_excluded ==
                     vector<string>{"oversized", "too_much"},
             "Injector truncated content or failed to continue after exclusions"
+        );
+    }, passed, failed);
+
+    run_test("SkillLoader selector and injector work as one pipeline", []()
+    {
+        TemporarySkillDirectory directory;
+        directory.write(
+            "web_research.md",
+            make_skill_file("web_research", "web research")
+        );
+        directory.write(
+            "file_management.md",
+            make_skill_file("file_management", "project files")
+        );
+
+        const LoadReport report = SkillLoader(directory.path()).load();
+        const vector<SkillMatch> selected =
+            SkillSelector{}.select("web research project files", report.skills);
+        const SkillInjectionResult injected = SkillInjector{}.inject(selected);
+
+        check(
+            report.skills.size() == 2 &&
+                report.errors.empty() &&
+                report.warnings.empty() &&
+                selected.size() == 2 &&
+                selected[0].skill.get().name == "file_management" &&
+                selected[1].skill.get().name == "web_research" &&
+                injected.content ==
+                    "# file_management\n\n\n# web_research\n" &&
+                injected.budget_excluded.empty(),
+            "Loaded Skills should be selected, ordered, and injected end-to-end"
         );
     }, passed, failed);
 
