@@ -16,8 +16,8 @@ The status table below records A4.16's historical validation, not A4.19.
 | Windows local configure/build | NOT RUN | Not repeated after the prior CMake Tools configure failure returned no diagnostic |
 | Live SearXNG integration | NOT RUN | No live endpoint was configured; WebSearchTool uses MockHttpClient tests |
 | AgentLoop/Harness/Benchmark integration | NOT RUN | Explicitly outside Phase 3 scope |
-| `exec` Tool implementation | DEFERRED | P3-D55 defers ExecTool to the execution/runtime phase; it is not a Phase 3 deliverable |
-| `ToolResultSerializer` | IMPLEMENTED; validation pending | Implemented under P3-D20/P3-D53/P3-D54; focused tests added in A4.19, with full validation pending |
+| `exec` Tool implementation | NOT IMPLEMENTED (A4.16) | No ExecTool source, registration, or Tool-level tests existed at the A4.16 handover; A4.19 later deferred it under P3-D55 |
+| `ToolResultSerializer` | NOT IMPLEMENTED (A4.16) | No serializer implementation, integration call site, or test existed at the A4.16 handover; implemented in A4.19 |
 
 This table confirms the integration and regression checks run for A4.16.
 A4.19 validation is tracked separately below.
@@ -85,9 +85,10 @@ timeout/output-limit details remain Proposed/TBD.
 
 ### Phase 3 closure
 
-**NOT CLOSED pending A4.19 validation.** The implementation and focused tests
-are present, but closure requires the full configured CI suite to pass. The
-final handover status and CI evidence will be recorded after that run.
+**CLOSED for the Approved Phase 3 scope.** The implementation commit and
+follow-up test fix passed the Ubuntu 24.04 CI build and all configured CTest
+targets in [run #42](https://github.com/tuanholmestar/OGK-Agent/actions/runs/47347281041).
+ExecTool remains Deferred under P3-D55 and is not included in this closure.
 
 ### A4.19 validation status
 
@@ -96,7 +97,8 @@ final handover status and CI evidence will be recorded after that run.
 | CMake configure | PASS | Completed locally before the build attempt |
 | Windows local build | FAIL (no useful diagnostic) | Build stopped at unchanged `src/env/native_environment.cpp.obj`; no compiler diagnostic was emitted |
 | Local focused/full unit tests | NOT RUN | Build did not complete |
-| A4.19 GitHub Actions | PENDING | Run will be recorded after pushing the implementation commit |
+| Initial A4.19 GitHub Actions | FAIL | [Run #41](https://github.com/tuanholmestar/OGK-Agent/actions/runs/47346661127) found a test compile error: nlohmann::json has no `discarded()` factory; corrected in commit `26ee6c1` |
+| A4.19 GitHub Actions after fix | PASS | [Run #42](https://github.com/tuanholmestar/OGK-Agent/actions/runs/47347281041), commit `26ee6c1d2c6f270f2a9c389eac76083f7c906005`: build passed; all 4/4 CTest targets passed |
 
 ## Implemented modules
 
@@ -224,5 +226,7 @@ particular:
 - AgentLoop, Harness, SandboxEnvironment, and Benchmark remain outside the
   Phase 3 scope.
 
-Phase 3 closure is pending completion of A4.19 validation and confirmation of
-the final CI result. ExecTool is not a Phase 3 deliverable under P3-D55.
+Phase 3 is **CLOSED for the Approved scoped deliverables**, based on A4.19
+Ubuntu 24.04 CI run #42. ExecTool remains Deferred and P3-D50 remains approved
+for a future process-output consumer; neither is represented as implemented
+in Phase 3.
