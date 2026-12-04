@@ -2571,7 +2571,7 @@ int main()
         json binary_value = json::object();
         binary_value["value"] = json::binary({0xff});
         json discarded_value = json::object();
-        discarded_value["value"] = json::discarded();
+        discarded_value["value"] = json::parse("invalid", nullptr, false);
 
         for (const json& data : {binary_value, discarded_value}) {
             bool caught = false;
