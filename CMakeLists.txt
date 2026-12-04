@@ -49,6 +49,7 @@ add_library(ogk_agent
     src/tools/tool_registry.cpp
     src/tools/tool_result.cpp
     src/tools/todo_list_tool.cpp
+    src/tools/web_search_tool.cpp
     src/tools/write_file_tool.cpp
 )
 
