@@ -30,11 +30,43 @@ endif()
 # HTTP dependency
 find_package(CURL REQUIRED)
 
+# SQLite dependency
+find_package(SQLite3 REQUIRED)
+
 # Main library
 add_library(ogk_agent
+    src/env/native_environment.cpp
+    src/infrastructure/curl_http_client.cpp
+    src/infrastructure/http_client.cpp
+    src/infrastructure/sqlite_memory_store.cpp
     src/llm/llm_errors.cpp
     src/llm/ollama_client.cpp
+    src/skills/skill_front_matter_parser.cpp
+    src/skills/skill_injector.cpp
+    src/skills/skill_loader.cpp
+    src/skills/skill_selector.cpp
+    src/tools/tool_error.cpp
+    src/tools/calculator_tool.cpp
+    src/tools/clarify_tool.cpp
+    src/tools/read_file_tool.cpp
+    src/tools/memory_tool.cpp
+    src/tools/json_schema_validator.cpp
+    src/tools/tool_policy.cpp
+    src/tools/tool_registry.cpp
+    src/tools/tool_result.cpp
+    src/tools/tool_result_serializer.cpp
+    src/tools/todo_list_tool.cpp
+    src/tools/vision_analyze_tool.cpp
+    src/tools/web_search_tool.cpp
+    src/tools/write_file_tool.cpp
 )
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(ogk_agent
+        PRIVATE
+            src/env/native_environment_linux.cpp
+    )
+endif()
 
 target_include_directories(ogk_agent
     PUBLIC
@@ -46,13 +78,20 @@ target_link_libraries(ogk_agent
         nlohmann_json::nlohmann_json
     PRIVATE
         CURL::libcurl
+        SQLite::SQLite3
         ogk_agent_options
 )
+
+if(WIN32)
+    target_link_libraries(ogk_agent PRIVATE ntdll)
+endif()
 
 # Testing
 include(CTest)
 
 if(BUILD_TESTING)
+
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
     # Unit Tests
     add_executable(ogk_unit_tests
@@ -69,6 +108,21 @@ if(BUILD_TESTING)
         COMMAND ogk_unit_tests
     )
 
+    # MemoryStore Tests
+    add_executable(ogk_memory_store_tests
+        tests/memory_store_tests.cpp
+    )
+
+    target_link_libraries(ogk_memory_store_tests
+        PRIVATE
+            ogk_agent
+    )
+
+    add_test(
+        NAME ogk_memory_store_tests
+        COMMAND ogk_memory_store_tests
+    )
+
 
     # HTTP Integration Tests
     add_executable(ogk_integration_tests
@@ -82,7 +136,42 @@ if(BUILD_TESTING)
 
     add_test(
         NAME ogk_integration_tests
-        COMMAND ogk_integration_tests
+        COMMAND
+            ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_integration_tests.py
+            $<TARGET_FILE:ogk_integration_tests>
     )
+
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(ogk_native_environment_linux_tests
+            tests/native_environment_linux_tests.cpp
+        )
+
+        target_link_libraries(ogk_native_environment_linux_tests
+            PRIVATE
+                ogk_agent
+        )
+
+        add_test(
+            NAME ogk_native_environment_linux_tests
+            COMMAND ogk_native_environment_linux_tests
+        )
+    endif()
+
+    if(WIN32)
+        add_executable(ogk_native_environment_windows_tests
+            tests/native_environment_windows_tests.cpp
+        )
+
+        target_link_libraries(ogk_native_environment_windows_tests
+            PRIVATE
+                ogk_agent
+        )
+
+        add_test(
+            NAME ogk_native_environment_windows_tests
+            COMMAND ogk_native_environment_windows_tests
+        )
+    endif()
 
 endif()

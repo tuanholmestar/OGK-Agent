@@ -1,12 +1,14 @@
 
 #include <ogk/llm/ollama_client.hpp>
 
-#include <curl/curl.h>
+#include <ogk/infrastructure/curl_http_client.hpp>
+
 #include <nlohmann/json.hpp>
 
+#include <chrono>
 #include <cstddef>
-#include <memory>
-#include <mutex>
+#include <cstdint>
+#include <limits>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -16,60 +18,41 @@ namespace {
 
 using json = nlohmann::json;
 
-// Đảm bảo libcurl được khởi tạo một lần.
-void initialize_curl()
+std::chrono::milliseconds timeout_from_seconds(
+    int seconds,
+    const char* name
+)
 {
-    static std::once_flag flag;
-    static CURLcode result = CURLE_OK;
-
-    std::call_once(flag, [] {
-        result = curl_global_init(CURL_GLOBAL_DEFAULT);
-    });
-
-    if (result != CURLE_OK) {
-        throw ConnectionError("Failed to initialize libcurl");
+    if (seconds <= 0) {
+        throw InvalidRequestError(
+            std::string("Ollama ") + name +
+            " must be greater than zero"
+        );
     }
-}
 
-struct CurlDeleter {
-    void operator()(CURL* handle) const noexcept
-    {
-        if (handle) {
-            curl_easy_cleanup(handle);
-        }
+    using MillisecondsRep = std::chrono::milliseconds::rep;
+    std::uintmax_t maximum_milliseconds =
+        static_cast<std::uintmax_t>(std::numeric_limits<long>::max());
+    const auto maximum_rep_milliseconds =
+        static_cast<std::uintmax_t>(
+            std::numeric_limits<MillisecondsRep>::max()
+        );
+
+    if (maximum_rep_milliseconds < maximum_milliseconds) {
+        maximum_milliseconds = maximum_rep_milliseconds;
     }
-};
 
-struct CurlListDeleter {
-    void operator()(curl_slist* list) const noexcept
-    {
-        if (list) {
-            curl_slist_free_all(list);
-        }
+    const auto seconds_value = static_cast<std::uintmax_t>(seconds);
+    if (seconds_value > maximum_milliseconds / 1000U) {
+        throw InvalidRequestError(
+            std::string("Ollama ") + name +
+            " exceeds the supported millisecond timeout range"
+        );
     }
-};
 
-using CurlHandle = std::unique_ptr<CURL, CurlDeleter>;
-using CurlList = std::unique_ptr<curl_slist, CurlListDeleter>;
-
-size_t write_callback(
-    char* data,
-    size_t size,
-    size_t count,
-    void* user_data
-) noexcept
-{
-    const size_t bytes = size * count;
-
-    auto* response = static_cast<std::string*>(user_data);
-
-    try {
-        response->append(data, bytes);
-        return bytes;
-    }
-    catch (...) {
-        return 0;
-    }
+    return std::chrono::milliseconds(
+        static_cast<MillisecondsRep>(seconds_value * 1000U)
+    );
 }
 
 std::string make_url(const std::string& base_url)
@@ -165,7 +148,7 @@ json serialize_request(
 {
     json body;
 
-    body["model"] = config.model;
+    body["model"] = request.model.value_or(config.model);
     body["stream"] = false;
 
     body["messages"] = json::array();
@@ -357,7 +340,94 @@ ChatResponse parse_response(const json& body)
     return response;
 }
 
+[[noreturn]] void throw_llm_error(
+    const ogk::infrastructure::HttpClientError& error
+)
+{
+    using ogk::infrastructure::HttpErrorKind;
+
+    switch (error.kind()) {
+    case HttpErrorKind::InvalidRequest:
+        throw InvalidRequestError(error.what());
+
+    case HttpErrorKind::Initialization:
+        throw LLMError(error.what());
+
+    case HttpErrorKind::Connection:
+        throw ConnectionError(error.what());
+
+    case HttpErrorKind::ConnectTimeout:
+        throw TimeoutError(TimeoutKind::Connect, error.what());
+
+    case HttpErrorKind::RequestTimeout:
+        throw TimeoutError(TimeoutKind::Request, error.what());
+
+    case HttpErrorKind::ResponseTooLarge:
+        throw LLMError(error.what());
+
+    case HttpErrorKind::Transport:
+        throw LLMError(error.what());
+    }
+
+    throw LLMError(error.what());
+}
+
 } // namespace
+
+OllamaClient::OllamaClient(const OllamaClientConfig& config)
+    : OllamaClient(
+          config,
+          std::make_unique<ogk::infrastructure::CurlHttpClient>()
+      )
+{}
+
+OllamaClient::OllamaClient(
+    const OllamaClientConfig& config,
+    std::unique_ptr<ogk::infrastructure::HttpClient> http_client
+) : config_(config),
+    http_client_(std::move(http_client))
+{
+    if (config_.model.empty()) {
+        throw InvalidRequestError(
+            "Ollama model must not be empty"
+        );
+    }
+
+    if (config_.base_url.empty() ||
+        (config_.base_url.rfind("http://", 0) != 0 &&
+         config_.base_url.rfind("https://", 0) != 0)) {
+        throw InvalidRequestError(
+            "Ollama base_url must use HTTP or HTTPS"
+        );
+    }
+
+    if (config_.connect_timeout_seconds <= 0) {
+        throw InvalidRequestError(
+            "Ollama connect_timeout_seconds must be greater than zero"
+        );
+    }
+
+    if (config_.request_timeout_seconds <= 0) {
+        throw InvalidRequestError(
+            "Ollama request_timeout_seconds must be greater than zero"
+        );
+    }
+
+    (void)timeout_from_seconds(
+        config_.connect_timeout_seconds,
+        "connect_timeout_seconds"
+    );
+    (void)timeout_from_seconds(
+        config_.request_timeout_seconds,
+        "request_timeout_seconds"
+    );
+
+    if (!http_client_) {
+        throw InvalidRequestError(
+            "Ollama HttpClient dependency must not be null"
+        );
+    }
+}
 
 ChatResponse OllamaClient::chat(const ChatRequest& request)
 {
@@ -367,163 +437,45 @@ ChatResponse OllamaClient::chat(const ChatRequest& request)
         );
     }
 
-    initialize_curl();
-
-    CurlHandle curl(curl_easy_init());
-
-    if (!curl) {
-        throw ConnectionError("Failed to create CURL handle");
-    }
-
     const std::string url = make_url(config_.base_url);
-
     const std::string request_body =
         serialize_request(request, config_).dump();
 
-    std::string response_body;
-    char error_buffer[CURL_ERROR_SIZE] = {};
-
-    CurlList headers(
-        curl_slist_append(nullptr, "Content-Type: application/json")
-    );
-
-    if (!headers) {
-        throw ConnectionError("Failed to create HTTP headers");
-    }
-
-    // Hàm kiểm tra kết quả thiết lập CURL option.
-    auto set_option = [&](CURLoption option, auto value, const char* name) {
-        const CURLcode code = curl_easy_setopt(
-            curl.get(),
-            option,
-            value
-        );
-
-        if (code != CURLE_OK) {
-            throw LLMError(
-                std::string("Failed to set ") + name + ": " +
-                curl_easy_strerror(code)
-            );
-        }
+    ogk::infrastructure::HttpRequest http_request{
+        "POST",
+        url,
+        {{"Content-Type", "application/json"}},
+        request_body,
+        timeout_from_seconds(
+            config_.connect_timeout_seconds,
+            "connect_timeout_seconds"
+        ),
+        timeout_from_seconds(
+            config_.request_timeout_seconds,
+            "request_timeout_seconds"
+        ),
+        config_.response_limit_bytes
     };
 
-    set_option(CURLOPT_URL, url.c_str(), "CURLOPT_URL");
-
-    set_option(
-        CURLOPT_HTTPHEADER,
-        headers.get(),
-        "CURLOPT_HTTPHEADER"
-    );
-
-    set_option(CURLOPT_POST, 1L, "CURLOPT_POST");
-
-    set_option(
-        CURLOPT_POSTFIELDS,
-        request_body.c_str(),
-        "CURLOPT_POSTFIELDS"
-    );
-
-    set_option(
-        CURLOPT_POSTFIELDSIZE_LARGE,
-        static_cast<curl_off_t>(request_body.size()),
-        "CURLOPT_POSTFIELDSIZE_LARGE"
-    );
-
-    set_option(
-        CURLOPT_CONNECTTIMEOUT,
-        static_cast<long>(config_.connect_timeout_seconds),
-        "CURLOPT_CONNECTTIMEOUT"
-    );
-
-    set_option(
-        CURLOPT_TIMEOUT,
-        static_cast<long>(config_.request_timeout_seconds),
-        "CURLOPT_TIMEOUT"
-    );
-
-    set_option(CURLOPT_NOSIGNAL, 1L, "CURLOPT_NOSIGNAL");
-
-    set_option(
-        CURLOPT_WRITEFUNCTION,
-        write_callback,
-        "CURLOPT_WRITEFUNCTION"
-    );
-
-    set_option(
-        CURLOPT_WRITEDATA,
-        &response_body,
-        "CURLOPT_WRITEDATA"
-    );
-
-    set_option(
-        CURLOPT_ERRORBUFFER,
-        error_buffer,
-        "CURLOPT_ERRORBUFFER"
-    );
-
-    const CURLcode result = curl_easy_perform(curl.get());
-
-    if (result != CURLE_OK) {
-        const std::string error_message =
-            error_buffer[0] != '\0'
-                ? error_buffer
-                : curl_easy_strerror(result);
-
-        // Lỗi ghi response body.
-        if (result == CURLE_WRITE_ERROR) {
-            throw LLMError("Failed to write Ollama response body");
-        }
-
-        // Lỗi timeout.
-        if (result == CURLE_OPERATION_TIMEDOUT) {
-            double connect_time = 0.0;
-
-            curl_easy_getinfo(
-                curl.get(),
-                CURLINFO_CONNECT_TIME,
-                &connect_time
-            );
-
-            const TimeoutKind kind =
-                connect_time <= 0.0
-                    ? TimeoutKind::Connect
-                    : TimeoutKind::Request;
-
-            throw TimeoutError(kind, error_message);
-        }
-
-        // Lỗi kết nối.
-        if (result == CURLE_COULDNT_CONNECT ||
-            result == CURLE_COULDNT_RESOLVE_HOST ||
-            result == CURLE_COULDNT_RESOLVE_PROXY ||
-            result == CURLE_RECV_ERROR ||
-            result == CURLE_SEND_ERROR ||
-            result == CURLE_GOT_NOTHING) {
-
-            throw ConnectionError(error_message);
-        }
-
-        throw LLMError(error_message);
+    ogk::infrastructure::HttpResponse http_response;
+    try {
+        http_response = http_client_->send(http_request);
+    }
+    catch (const ogk::infrastructure::HttpClientError& error) {
+        throw_llm_error(error);
     }
 
-    long status_code = 0;
-
-    curl_easy_getinfo(
-        curl.get(),
-        CURLINFO_RESPONSE_CODE,
-        &status_code
-    );
-
-    if (status_code < 200 || status_code >= 300) {
+    if (http_response.status_code < 200 ||
+        http_response.status_code >= 300) {
         throw ApiError(
-            static_cast<int>(status_code),
+            static_cast<int>(http_response.status_code),
             "Ollama API returned HTTP error",
-            response_body
+            http_response.body
         );
     }
 
     try {
-        const json body = json::parse(response_body);
+        const json body = json::parse(http_response.body);
 
         return parse_response(body);
     }
