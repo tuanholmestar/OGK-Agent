@@ -42,10 +42,12 @@ add_library(ogk_agent
     src/llm/llm_errors.cpp
     src/llm/ollama_client.cpp
     src/tools/tool_error.cpp
+    src/tools/calculator_tool.cpp
     src/tools/json_schema_validator.cpp
     src/tools/tool_policy.cpp
     src/tools/tool_registry.cpp
     src/tools/tool_result.cpp
+    src/tools/todo_list_tool.cpp
 )
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

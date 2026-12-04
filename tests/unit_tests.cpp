@@ -5,6 +5,7 @@
 #include <ogk/infrastructure/http_client.hpp>
 #include <ogk/llm/llm_errors.hpp>
 #include <ogk/llm/ollama_client.hpp>
+#include <ogk/tools/calculator_tool.hpp>
 #include <ogk/tools/tool.hpp>
 #include <ogk/tools/tool_error.hpp>
 #include <ogk/tools/json_schema_validator.hpp>
@@ -12,12 +13,14 @@
 #include <ogk/tools/tool_registry.hpp>
 #include <ogk/tools/tool_result.hpp>
 #include <ogk/tools/tool_errors.hpp>
+#include <ogk/tools/todo_list_tool.hpp>
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <iostream>
@@ -2295,6 +2298,260 @@ int main()
             result.success() &&
                 result.data() == json{{"arguments", arguments}},
             "Tool execute should return ToolResult through the interface"
+        );
+    }, passed, failed);
+
+    run_test("CalculatorTool evaluates arithmetic and P3-D51 precedence", []()
+    {
+        CalculatorTool tool;
+        const array<pair<string, double>, 15> cases{{
+            {"1+2*3", 7.0},
+            {"8/2-1", 3.0},
+            {"7%4", 3.0},
+            {"2^3", 8.0},
+            {"2+3*4^2", 50.0},
+            {"-5+2", -3.0},
+            {"+3", 3.0},
+            {"-(2+3)", -5.0},
+            {"(1+2)*3", 9.0},
+            {"-2^2", -4.0},
+            {"(-2)^2", 4.0},
+            {"2^3^2", 512.0},
+            {"2^-2", 0.25},
+            {"1.25 + .75", 2.0},
+            {" 10 % 3 ", 1.0}
+        }};
+
+        check(tool.name() == "calculator", "Calculator tool name is incorrect");
+        for (const auto& [expression, expected] : cases) {
+            const ToolResult result = tool.execute({{"expression", expression}});
+            check(
+                result.success() &&
+                    result.data().contains("result") &&
+                    result.data()["result"].is_number() &&
+                    std::abs(result.data()["result"].get<double>() - expected) < 1e-12,
+                "Calculator returned an incorrect result for " + expression
+            );
+        }
+    }, passed, failed);
+
+    run_test("CalculatorTool rejects invalid and non-finite expressions", []()
+    {
+        CalculatorTool tool;
+        const array<string, 6> invalid_expressions{{
+            "1/0", "5.5%2", "1+", "()", "2**3", "1 2"
+        }};
+        for (const string& expression : invalid_expressions) {
+            const ToolResult result = tool.execute({{"expression", expression}});
+            check(
+                !result.success() &&
+                    result.error()->code == ErrorCode::InvalidArguments &&
+                    result.error()->field_path == optional<string>("/expression"),
+                "Calculator did not reject invalid expression " + expression
+            );
+        }
+
+        for (const string& expression : {"10^1000", "1e309"}) {
+            const ToolResult result = tool.execute({{"expression", expression}});
+            check(
+                !result.success() &&
+                    result.error()->code == ErrorCode::ExecutionFailed &&
+                    result.data().is_null(),
+                "Calculator must reject non-finite results"
+            );
+        }
+        const ToolResult missing = tool.execute(json::object());
+        check(
+            !missing.success() &&
+                missing.error()->code == ErrorCode::InvalidArguments &&
+                missing.error()->field_path == optional<string>("/expression"),
+            "Calculator must require expression"
+        );
+    }, passed, failed);
+
+    run_test("CalculatorTool enforces expression and parser depth limits", []()
+    {
+        CalculatorTool tool;
+        const string at_limit = "1" + string(255, ' ');
+        const ToolResult accepted = tool.execute({{"expression", at_limit}});
+        check(
+            accepted.success() && accepted.data()["result"] == 1,
+            "Calculator should accept an expression at the length limit"
+        );
+        const ToolResult too_long = tool.execute({
+            {"expression", "1" + string(256, ' ')}
+        });
+        check(
+            !too_long.success() &&
+                too_long.error()->code == ErrorCode::InvalidArguments,
+            "Calculator should reject expressions longer than 256 code points"
+        );
+
+        const string nested = string(65, '(') + "1" + string(65, ')');
+        const ToolResult too_deep = tool.execute({{"expression", nested}});
+        check(
+            !too_deep.success() &&
+                too_deep.error()->code == ErrorCode::InvalidArguments,
+            "Calculator should reject parser nesting beyond 64"
+        );
+    }, passed, failed);
+
+    run_test("TodoListTool adds tasks and lists empty and populated state", []()
+    {
+        TodoListTool tool;
+        const ToolResult empty = tool.execute({{"operation", "list"}});
+        check(
+            empty.success() && empty.data()["items"] == json::array(),
+            "Todo list should start empty"
+        );
+
+        const ToolResult first = tool.execute({
+            {"operation", "add"}, {"text", "First"}
+        });
+        const ToolResult second = tool.execute({
+            {"operation", "add"}, {"text", "Second"}
+        });
+        check(
+            first.success() &&
+                first.data()["item"] ==
+                    json{{"id", 1}, {"text", "First"}, {"completed", false}} &&
+                second.success() &&
+                second.data()["item"]["id"] == 2,
+            "Todo add should return an incomplete item with an ID"
+        );
+        const ToolResult listed = tool.execute({{"operation", "list"}});
+        check(
+            listed.success() &&
+                listed.data()["items"].size() == 2 &&
+                listed.data()["items"][0]["text"] == "First" &&
+                listed.data()["items"][1]["text"] == "Second",
+            "Todo list should preserve insertion order"
+        );
+    }, passed, failed);
+
+    run_test("TodoListTool completes and removes existing tasks", []()
+    {
+        TodoListTool tool;
+        const ToolResult added = tool.execute({
+            {"operation", "add"}, {"text", "Finish"}
+        });
+        const ToolResult completed = tool.execute({
+            {"operation", "complete"}, {"id", added.data()["item"]["id"]}
+        });
+        check(
+            completed.success() &&
+                completed.data()["item"]["completed"] == true,
+            "Todo complete should return the completed item"
+        );
+        const ToolResult completed_again = tool.execute({
+            {"operation", "complete"}, {"id", added.data()["item"]["id"]}
+        });
+        check(
+            completed_again.success() &&
+                completed_again.data()["item"]["completed"] == true,
+            "Repeated completion should remain successful"
+        );
+        const ToolResult removed = tool.execute({
+            {"operation", "remove"}, {"id", added.data()["item"]["id"]}
+        });
+        check(
+            removed.success() &&
+                removed.data() == json{{"removed", true}, {"id", 1}} &&
+                tool.execute({{"operation", "list"}}).data()["items"].empty(),
+            "Todo remove should report and remove the selected item"
+        );
+        const ToolResult next = tool.execute({
+            {"operation", "add"}, {"text", "Next"}
+        });
+        check(
+            next.success() && next.data()["item"]["id"] == 2,
+            "Removed task IDs should not be reused"
+        );
+    }, passed, failed);
+
+    run_test("TodoListTool validates operation fields and task IDs", []()
+    {
+        TodoListTool tool;
+        const array<json, 4> missing_fields{{
+            json{{"operation", "add"}},
+            json{{"operation", "complete"}},
+            json{{"operation", "remove"}},
+            json::object()
+        }};
+        const array<string, 4> field_paths{{
+            "/text", "/id", "/id", "/operation"
+        }};
+        for (size_t index = 0; index < missing_fields.size(); ++index) {
+            const ToolResult result = tool.execute(missing_fields[index]);
+            check(
+                !result.success() &&
+                    result.error()->code == ErrorCode::InvalidArguments &&
+                    result.error()->field_path ==
+                        optional<string>(field_paths[index]),
+                "Todo operation must validate its required fields"
+            );
+        }
+
+        const ToolResult unknown_operation =
+            tool.execute({{"operation", "archive"}});
+        const ToolResult empty_text = tool.execute({
+            {"operation", "add"}, {"text", ""}
+        });
+        const ToolResult invalid_id = tool.execute({
+            {"operation", "complete"}, {"id", 1.5}
+        });
+        const ToolResult extra_field = tool.execute({
+            {"operation", "list"}, {"text", "not allowed"}
+        });
+        check(
+            !unknown_operation.success() &&
+                unknown_operation.error()->field_path ==
+                    optional<string>("/operation") &&
+                !empty_text.success() &&
+                empty_text.error()->field_path == optional<string>("/text") &&
+                !invalid_id.success() &&
+                invalid_id.error()->field_path == optional<string>("/id") &&
+                !extra_field.success(),
+            "Todo must reject unknown operations and invalid fields"
+        );
+
+        for (const string& operation : {"complete", "remove"}) {
+            const ToolResult unknown_id = tool.execute({
+                {"operation", operation}, {"id", 999}
+            });
+            check(
+                !unknown_id.success() &&
+                    unknown_id.error()->code == ErrorCode::ResourceNotFound &&
+                    unknown_id.error()->field_path == optional<string>("/id"),
+                "Todo should report an unknown task ID"
+            );
+        }
+    }, passed, failed);
+
+    run_test("TodoListTool enforces the 100-task capacity without mutation", []()
+    {
+        TodoListTool tool;
+        for (int index = 1; index <= 100; ++index) {
+            const ToolResult added = tool.execute({
+                {"operation", "add"},
+                {"text", "Task " + to_string(index)}
+            });
+            check(
+                added.success() && added.data()["item"]["id"] == index,
+                "Todo should accept each task through the 100-task limit"
+            );
+        }
+        const json before = tool.execute({{"operation", "list"}}).data();
+        const ToolResult overflow = tool.execute({
+            {"operation", "add"}, {"text", "Task 101"}
+        });
+        const json after = tool.execute({{"operation", "list"}}).data();
+        check(
+            !overflow.success() &&
+                overflow.error()->code == ErrorCode::ResourceUnavailable &&
+                before == after &&
+                after["items"].size() == 100,
+            "Adding task 101 must fail without changing the list"
         );
     }, passed, failed);
 
