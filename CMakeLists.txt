@@ -43,6 +43,7 @@ add_library(ogk_agent
     src/llm/ollama_client.cpp
     src/tools/tool_error.cpp
     src/tools/calculator_tool.cpp
+    src/tools/clarify_tool.cpp
     src/tools/read_file_tool.cpp
     src/tools/memory_tool.cpp
     src/tools/json_schema_validator.cpp

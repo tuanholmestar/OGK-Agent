@@ -1,5 +1,6 @@
 
 #include "support/fake_environment.hpp"
+#include "support/fake_user_interaction.hpp"
 #include "support/mock_memory_store.hpp"
 #include "support/mock_http_client.hpp"
 #include "support/mock_vision_llm_client.hpp"
@@ -46,6 +47,7 @@ using namespace ogk::tools;
 using ogk::infrastructure::testing::MockHttpClient;
 using ogk::infrastructure::testing::MockMemoryStore;
 using ogk::llm::testing::MockVisionLLMClient;
+using ogk::tools::testing::FakeUserInteraction;
 using namespace std;
 using json = nlohmann::json;
 
@@ -5111,6 +5113,245 @@ int main()
         check(
             state->execute_calls == 0,
             "Denylisted Tool must not execute"
+        );
+    }, passed, failed);
+
+    run_test("ClarifyTool requests free text without options", []()
+    {
+        FakeUserInteraction interaction;
+        interaction.result = {
+            InteractionKind::FreeText,
+            "  exact user response  ",
+            std::nullopt
+        };
+        ToolPolicy policy;
+        policy.set_allowlist({"clarify"});
+        ToolRegistry registry(std::move(policy));
+        registry.register_tool(make_unique<ClarifyTool>(&interaction));
+
+        const string question = "  Could you clarify this?  ";
+        const ToolResult result = registry.execute(
+            "clarify",
+            {{"question", question}}
+        );
+        const auto definitions = registry.get_definitions();
+
+        check(
+            result.success() &&
+                result.data() == json{
+                    {"answer", "  exact user response  "},
+                    {"selected_option", nullptr},
+                    {"cancelled", false}
+                } &&
+                definitions.size() == 1 &&
+                definitions.front().parameters["properties"]["question"]
+                    ["minLength"] == 1 &&
+                definitions.front().parameters["properties"]["options"]
+                    ["minItems"] == 0 &&
+                definitions.front().parameters["properties"]["options"]
+                    ["maxItems"] == 10,
+            "ClarifyTool should register its schema and return free text"
+        );
+        check(
+            interaction.requests.size() == 1 &&
+                interaction.requests.front().question == question &&
+                interaction.requests.front().options.empty(),
+            "Question text must be preserved and absent options must stay empty"
+        );
+
+        interaction.result = {
+            InteractionKind::FreeText,
+            "response for empty options",
+            std::nullopt
+        };
+        const ToolResult empty_options_result = registry.execute(
+            "clarify",
+            {{"question", "Question"}, {"options", json::array()}}
+        );
+        check(
+            empty_options_result.success() &&
+                interaction.requests.size() == 2 &&
+                interaction.requests.back().options.empty(),
+            "An explicit empty options array should request free text"
+        );
+    }, passed, failed);
+
+    run_test("ClarifyTool forwards choices and honors selected index", []()
+    {
+        FakeUserInteraction interaction;
+        interaction.result = {
+            InteractionKind::SelectedOption,
+            "provider answer",
+            9
+        };
+        ToolPolicy policy;
+        policy.set_allowlist({"clarify"});
+        ToolRegistry registry(std::move(policy));
+        registry.register_tool(make_unique<ClarifyTool>(&interaction));
+
+        const vector<string> options{
+            "option-1", "option-2", "option-3", "option-4", "option-5",
+            "option-6", "option-7", "option-8", "option-9", "option-10"
+        };
+        const ToolResult result = registry.execute(
+            "clarify",
+            {{"question", "Choose one"}, {"options", options}}
+        );
+
+        check(
+            result.success() &&
+                result.data() == json{
+                    {"answer", "provider answer"},
+                    {"selected_option", "option-10"},
+                    {"cancelled", false}
+                } &&
+                interaction.requests.size() == 1 &&
+                interaction.requests.front().question == "Choose one" &&
+                interaction.requests.front().options == options,
+            "The provider's selected index should map to the exact option"
+        );
+    }, passed, failed);
+
+    run_test("ClarifyTool rejects invalid arguments through schema validation", []()
+    {
+        FakeUserInteraction interaction;
+        ToolPolicy policy;
+        policy.set_allowlist({"clarify"});
+        ToolRegistry registry(std::move(policy));
+        registry.register_tool(make_unique<ClarifyTool>(&interaction));
+
+        const vector<json> invalid_arguments{
+            json::object(),
+            {{"question", ""}},
+            {{"question", 42}},
+            {{"question", "Question"}, {"options", "not an array"}},
+            {{"question", "Question"}, {"options", json::array({"yes", 1})}},
+            {{"question", "Question"}, {"unexpected", true}},
+            {
+                {"question", "Question"},
+                {"options", json::array({
+                    "1", "2", "3", "4", "5", "6",
+                    "7", "8", "9", "10", "11"
+                })}
+            }
+        };
+
+        bool all_invalid = true;
+        for (const auto& arguments : invalid_arguments) {
+            const ToolResult result = registry.execute("clarify", arguments);
+            all_invalid = all_invalid &&
+                !result.success() &&
+                result.error()->code == ErrorCode::InvalidArguments;
+        }
+
+        check(
+            all_invalid && interaction.requests.empty(),
+            "Schema-invalid arguments must not reach UserInteraction"
+        );
+    }, passed, failed);
+
+    run_test("ClarifyTool reports unavailable interaction provider", []()
+    {
+        ToolPolicy policy;
+        policy.set_allowlist({"clarify"});
+        ToolRegistry registry(std::move(policy));
+        registry.register_tool(make_unique<ClarifyTool>());
+
+        const ToolResult result = registry.execute(
+            "clarify",
+            {{"question", "Need more detail?"}}
+        );
+        check_registry_error(result, ErrorCode::InteractionUnavailable);
+    }, passed, failed);
+
+    run_test("ClarifyTool handles invalid selected option index safely", []()
+    {
+        FakeUserInteraction interaction;
+        interaction.result = {
+            InteractionKind::SelectedOption,
+            "provider answer",
+            1
+        };
+        ToolPolicy policy;
+        policy.set_allowlist({"clarify"});
+        ToolRegistry registry(std::move(policy));
+        registry.register_tool(make_unique<ClarifyTool>(&interaction));
+
+        const ToolResult result = registry.execute(
+            "clarify",
+            {{"question", "Choose"}, {"options", json::array({"only"})}}
+        );
+        check(
+            !result.success() &&
+                result.error()->code == ErrorCode::ExecutionFailed &&
+                interaction.requests.size() == 1,
+            "An out-of-range provider index must fail without accessing options"
+        );
+    }, passed, failed);
+
+    run_test("ClarifyTool uses explicit cancellation kind and preserves empty answer", []()
+    {
+        FakeUserInteraction interaction;
+        ToolPolicy policy;
+        policy.set_allowlist({"clarify"});
+        ToolRegistry registry(std::move(policy));
+        registry.register_tool(make_unique<ClarifyTool>(&interaction));
+
+        interaction.result = {
+            InteractionKind::Cancelled,
+            "",
+            std::nullopt
+        };
+        const ToolResult cancelled = registry.execute(
+            "clarify",
+            {{"question", "Question"}}
+        );
+        interaction.result = {
+            InteractionKind::FreeText,
+            "",
+            std::nullopt
+        };
+        const ToolResult empty_answer = registry.execute(
+            "clarify",
+            {{"question", "Question"}}
+        );
+
+        check(
+            cancelled.success() &&
+                cancelled.data() == json{
+                    {"answer", ""},
+                    {"selected_option", nullptr},
+                    {"cancelled", true}
+                } &&
+                empty_answer.success() &&
+                empty_answer.data() == json{
+                    {"answer", ""},
+                    {"selected_option", nullptr},
+                    {"cancelled", false}
+                },
+            "Cancellation must use InteractionKind, not the empty answer value"
+        );
+    }, passed, failed);
+
+    run_test("ClarifyTool provider exceptions are sanitized by Registry", []()
+    {
+        FakeUserInteraction interaction;
+        interaction.throw_on_ask = true;
+        ToolPolicy policy;
+        policy.set_allowlist({"clarify"});
+        ToolRegistry registry(std::move(policy));
+        registry.register_tool(make_unique<ClarifyTool>(&interaction));
+
+        const ToolResult result = registry.execute(
+            "clarify",
+            {{"question", "Question"}}
+        );
+        check(
+            !result.success() &&
+                result.error()->code == ErrorCode::InternalError &&
+                result.error()->message.find("Private") == string::npos &&
+                interaction.requests.size() == 1,
+            "Unexpected provider exceptions must not leak through the Registry"
         );
     }, passed, failed);
 
