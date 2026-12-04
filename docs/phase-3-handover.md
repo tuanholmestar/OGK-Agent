@@ -14,12 +14,36 @@
 | Windows local configure/build | NOT RUN | Not repeated after the prior CMake Tools configure failure returned no diagnostic |
 | Live SearXNG integration | NOT RUN | No live endpoint was configured; WebSearchTool uses MockHttpClient tests |
 | AgentLoop/Harness/Benchmark integration | NOT RUN | Explicitly outside Phase 3 scope |
-| `exec` Tool implementation | NOT IMPLEMENTED / NOT VERIFIED | No implementation or test exists; the Tool Specs describe it as Proposed |
-| `ToolResultSerializer` | NOT IMPLEMENTED / NOT VERIFIED | Approved P3-D20 exists, but no implementation or test is present |
+| `exec` Tool implementation | NOT IMPLEMENTED | No ExecTool source, registration, or Tool-level test exists. NativeEnvironment process execution is a separate implemented and tested capability |
+| `ToolResultSerializer` | NOT IMPLEMENTED | Approved P3-D20 exists, but no serializer implementation, integration call site, or test is present |
 
 This report confirms the integration and regression checks run for A4.16. It
 does not claim the entire Phase 3 product scope is complete while the
 implementation gaps above remain unresolved.
+
+## A4.17 gap resolution
+
+| Component | Actual status | Contract status | Remaining action |
+|---|---|---|---|
+| ToolResultSerializer | No implementation or tests were found. `ToolRegistry::execute()` returns a `ToolResult`; no serializer call site or ToolResult-to-conversation-history path exists in the current code. | P3-D20 approves the default 8 KiB limit. [Overall Design §3.8](./phase-3-overall-design.md) requires compact valid JSON and, for oversized data, an envelope with truncated status, original size, and a UTF-8-safe preview. It does not define the normal success/error JSON mapping, envelope field names/types, what bytes define “original size,” what content is previewed, or whether the envelope itself must fit within 8 KiB. | Approve the exact normal and oversized-result schemas and byte-budget rules before implementation; then add focused tests and integrate at the conversation-history boundary when that path exists. |
+| NativeEnvironment process execution | Implemented on Linux. It uses `execve` with a separate argument vector, rejects executables outside its configured allowlist, and covers timeout, output limits, and process-group cleanup in [native_environment_linux_tests.cpp](../tests/native_environment_linux_tests.cpp). Windows returns `ResourceUnavailable`. | [API Contracts §3](./phase-3-api-contracts.md) identifies the NativeEnvironment process behavior (D16–D18) as Approved. The Linux capability is not an ExecTool. | No missing Linux Environment behavior was identified against that approved contract; Windows process execution remains unavailable as documented. |
+| ExecTool | No implementation, registration, or Tool-level tests exist. | [Tool Specs §2](./phase-3-tool-specs.md) marks the Tool contract Proposed; `arguments.maxItems=64` is approved, but the schema details, output shape, and most error mappings remain Proposed/TBD. P3-D50 separately approves UTF-8 validation of both process output streams and `ExecutionFailed` without exposing either stream if either is invalid. | Keep ExecTool deferred until its full contract is approved. The approved P3-D50 behavior has no Tool implementation or output-validation tests yet. |
+| Process output UTF-8 handling | NativeEnvironment returns stdout/stderr as byte vectors; it does not validate them as UTF-8. No invalid-UTF-8 process-output tests were found. | P3-D50 is Approved, while the Tool that would apply this behavior is Proposed. Tool Specs also leaves the proposed UTF-8 truncation-boundary behavior unresolved. | Resolve whether P3-D50 is required as part of a future ExecTool and approve its interaction with output-limit truncation before implementing that Tool. |
+
+### Phase 3 closure recommendation
+
+**NOT CLOSED.** The approved P3-D20 serializer limit is not implemented, and
+its oversized-result envelope and byte-budget details are insufficiently
+specified to implement without guessing. Separately, the approved P3-D50
+process-output rule has no Tool-level implementation because ExecTool remains
+Proposed. Resolve that scope relationship explicitly; do not treat the
+Environment process runner as an ExecTool or promote the Proposed ExecTool
+contract to Approved.
+
+**Recommended next task:** approve the ToolResultSerializer envelope and size
+accounting contract, and decide whether ExecTool belongs in the approved Phase
+3 scope (including how P3-D50 applies). Then implement and test only the
+approved scope.
 
 ## Implemented modules
 
@@ -115,8 +139,9 @@ The following documented limitations remain:
 - WebSearchTool depends on a configured SearXNG endpoint and its JSON output.
   Live SearXNG behavior remains NOT RUN.
 - VisionAnalyzeTool depends on a model with image capability.
-- ToolResultSerializer is absent, so the approved 8 KiB serialization
-  behavior is not verified.
+- The approved ToolResultSerializer default limit is not implemented; its
+  oversized-result envelope contract needs clarification before it can be
+  implemented without inventing fields or byte-accounting semantics.
 
 Do not treat Proposed/TBD details in the Design Drafts as Approved. In
 particular:
@@ -137,12 +162,17 @@ particular:
 
 - `exec` is specified as a Proposed Tool in
   [`phase-3-tool-specs.md`](./phase-3-tool-specs.md), but no `ExecTool` source,
-  registration, or test exists. A4.16 is a test/handover task, so this report
-  does not infer approval or add the feature.
+  registration, or Tool-level test exists. The separate Linux
+  [`NativeEnvironment`](../include/ogk/env/native_environment.hpp) process
+  runner is implemented and tested. P3-D50's approved output-UTF-8 behavior
+  remains unimplemented at the Tool layer; the rest of the ExecTool contract
+  remains Proposed/TBD.
 - `ToolResultSerializer` is described in the Overall Design and P3-D20 is
-  Approved, but the repository contains no implementation or tests for it.
+  Approved, but the repository contains no implementation, integration call
+  site, or tests for it. The exact oversized-result envelope and byte-budget
+  details remain unresolved.
 - AgentLoop, Harness, SandboxEnvironment, and Benchmark remain outside the
   Phase 3 scope.
 
-Resolve the `exec` scope and the approved serializer gap before claiming the
-complete Phase 3 product scope.
+Resolve the approved serializer gap and P3-D50/ExecTool scope relationship
+before claiming the complete Phase 3 product scope.
