@@ -17,7 +17,7 @@ The following are existing approved constraints, not new decisions in this docum
 - HttpClient has a CurlHttpClient production implementation and a test-only MockHttpClient. OllamaClient keeps its existing constructor and adds a dependency-injection overload accepting `std::unique_ptr<HttpClient>`; internally it stores the dependency in `std::shared_ptr<HttpClient>` to preserve copyability. The public LLMClient interface does not change.
 - MemoryTool uses MemoryStore; SQLiteMemoryStore uses parameterized SQL. MVP memory search uses SQLite LIKE, not FTS5.
 - ClarifyTool uses UserInteraction, does not call `cin` or `cout`, and returns `InteractionUnavailable` when no provider is available.
-- P3-D50, P3-D51, and P3-D52 are Approved in the Overall Design: UTF-8 process output behavior, calculator precedence, and TodoList capacity 100. Detailed contracts beyond those approved statements remain Proposed/TBD.
+- P3-D50–P3-D54 are Approved in the Overall Design: process-output UTF-8 behavior, calculator precedence, TodoList capacity, and ToolResultSerializer contract/error behavior. P3-D55 defers ExecTool to the execution/runtime phase. Detailed contracts beyond these approved decisions remain Proposed/TBD.
 
 Unless explicitly marked Approved in its section, API names, signatures, field shapes, exception semantics, limits, and behaviors below are **Proposed** or **TBD**, not Approved.
 
@@ -187,8 +187,16 @@ process group and sends SIGKILL after 100 ms if needed. Process execution is
 currently unavailable on Windows and reports `ResourceUnavailable`.
 
 `ProcessResult` carries byte vectors as required by the existing interface.
-The relationship between captured process output and P3-D50 is described in
+P3-D50's UTF-8 validation requirement is described in
 `phase-3-tool-specs.md`.
+
+**Approved scope under P3-D55:** P3-D50's validation and `ExecutionFailed`
+mapping belong to a Tool that consumes `ProcessResult`, not to
+`NativeEnvironment`, whose approved interface returns captured bytes.
+NativeEnvironment process execution (D16–D18) does not constitute ExecTool.
+ExecTool is Deferred beyond Phase 3; P3-D50 remains an Approved constraint for
+a future process-output consumer and does not require adding that consumer in
+Phase 3.
 
 ### 3.4. Platform limitations
 

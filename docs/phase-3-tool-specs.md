@@ -3,7 +3,7 @@
 **Version:** Draft  
 **Status:** Design Draft  
 **Language:** C++23  
-**Scope:** Proposed operation-level contracts for the ten Phase 3 Tools.
+**Scope:** Operation-level contract drafts for the Phase 3 Tool set; `exec` is Deferred from Phase 3 by P3-D55.
 
 ## 1. Status, common contracts, and schema rules
 
@@ -128,6 +128,24 @@ Executable path normalization rules, allowlist configuration source, and process
 | Invalid byte occurs before output cap | `ExecutionFailed`, even if the other stream is valid |
 | UTF-8 code point crosses a truncation boundary | Proposed drop of incomplete trailing code point; `truncated=true` |
 | Executable cannot be launched | Proposed `ExecutionFailed` |
+
+### 2.7. Phase 3 scope status — Deferred (Approved P3-D55)
+
+`ExecTool` is Deferred to the execution/runtime phase and is not a Phase 3
+deliverable. The approved Linux `NativeEnvironment` process API is a separate
+capability and does not constitute ExecTool.
+
+P3-D50 remains Approved for a future Tool that consumes process output: both
+captured streams must be valid UTF-8; if either is invalid, that Tool returns
+`ExecutionFailed` without exposing either stream. Deferring ExecTool does not
+downgrade P3-D50 or require a process-output consumer in Phase 3.
+
+The ExecTool argument schema and requiredness, success shape, most error
+mappings, Tool-level executable normalization/allowlist configuration,
+timeout/output-limit mapping, simultaneous timeout and output-limit behavior,
+and UTF-8 truncation-boundary behavior remain Proposed/TBD. The
+`arguments.maxItems=64` limit is Approved. Do not implement or register
+ExecTool in Phase 3.
 
 ## 3. `read_file`
 

@@ -4,6 +4,8 @@
 **Branch:** `feature/phase3-tool-foundation`
 **A4.16 test commit:** `407c7f3356786691a425c571a0ea73c70ff4fc75`
 
+The status table below records A4.16's historical validation, not A4.19.
+
 ## Status summary
 
 | Area | Status | Evidence |
@@ -14,14 +16,15 @@
 | Windows local configure/build | NOT RUN | Not repeated after the prior CMake Tools configure failure returned no diagnostic |
 | Live SearXNG integration | NOT RUN | No live endpoint was configured; WebSearchTool uses MockHttpClient tests |
 | AgentLoop/Harness/Benchmark integration | NOT RUN | Explicitly outside Phase 3 scope |
-| `exec` Tool implementation | NOT IMPLEMENTED | No ExecTool source, registration, or Tool-level test exists. NativeEnvironment process execution is a separate implemented and tested capability |
-| `ToolResultSerializer` | NOT IMPLEMENTED | Approved P3-D20 exists, but no serializer implementation, integration call site, or test is present |
+| `exec` Tool implementation | DEFERRED | P3-D55 defers ExecTool to the execution/runtime phase; it is not a Phase 3 deliverable |
+| `ToolResultSerializer` | IMPLEMENTED; validation pending | Implemented under P3-D20/P3-D53/P3-D54; focused tests added in A4.19, with full validation pending |
 
-This report confirms the integration and regression checks run for A4.16. It
-does not claim the entire Phase 3 product scope is complete while the
-implementation gaps above remain unresolved.
+This table confirms the integration and regression checks run for A4.16.
+A4.19 validation is tracked separately below.
 
-## A4.17 gap resolution
+## A4.17 gap resolution (historical baseline)
+
+The findings below record the audit before the A4.19 implementation.
 
 | Component | Actual status | Contract status | Remaining action |
 |---|---|---|---|
@@ -40,10 +43,60 @@ Proposed. Resolve that scope relationship explicitly; do not treat the
 Environment process runner as an ExecTool or promote the Proposed ExecTool
 contract to Approved.
 
-**Recommended next task:** approve the ToolResultSerializer envelope and size
-accounting contract, and decide whether ExecTool belongs in the approved Phase
-3 scope (including how P3-D50 applies). Then implement and test only the
-approved scope.
+## A4.19 approved contract and implementation
+
+### ToolResultSerializer
+
+[`ToolResultSerializer`](../include/ogk/tools/tool_result_serializer.hpp)
+exposes `serialize(const ToolResult&)` and uses a default maximum of 8,192
+bytes for the entire compact JSON string returned.
+
+- Success serializes as `success` (boolean), `data` (JSON object), and `error`
+  (`null`).
+- Error serializes as `success: false`, `data: null`, and `error` containing
+  `code` (the stable `to_string(ErrorCode)` string), `message` (string), and
+  `field_path` (string or `null` when absent).
+- A normal compact serialization at or below 8,192 bytes is returned intact.
+  Oversized results use a valid compact envelope with `success` (boolean),
+  `truncated: true`, `original_size_bytes` (the byte length of the complete
+  normal compact JSON before truncation), and `preview` (the longest
+  UTF-8-valid prefix that lets the envelope itself fit within the limit).
+  The normal JSON is never truncated in place.
+- Invalid UTF-8, non-finite numbers, non-JSON extension values (`binary`,
+  `discarded`), and JSON dump failures throw `ToolResultSerializationError`,
+  a `std::runtime_error` subtype. Serialization does not return a partial
+  result or convert failure to a `ToolResult`.
+- Compact `nlohmann::json` serialization provides deterministic object-key
+  ordering. Focused unit tests are in
+  [`unit_tests.cpp`](../tests/unit_tests.cpp).
+
+The serializer is a standalone Phase 3 component. AgentLoop/conversation
+history integration remains outside Phase 3; no consumer call site currently
+exists.
+
+### ExecTool
+
+ExecTool is **Deferred** to the execution/runtime phase under P3-D55 and is
+not a Phase 3 deliverable. The approved Linux `NativeEnvironment` process
+runner remains a separate capability, not an ExecTool. P3-D50 stays Approved
+for a future process-output consumer; it does not require adding that consumer
+in Phase 3. Other ExecTool schema, output, error-mapping, normalization, and
+timeout/output-limit details remain Proposed/TBD.
+
+### Phase 3 closure
+
+**NOT CLOSED pending A4.19 validation.** The implementation and focused tests
+are present, but closure requires the full configured CI suite to pass. The
+final handover status and CI evidence will be recorded after that run.
+
+### A4.19 validation status
+
+| Check | Status | Evidence |
+|---|---|---|
+| CMake configure | PASS | Completed locally before the build attempt |
+| Windows local build | FAIL (no useful diagnostic) | Build stopped at unchanged `src/env/native_environment.cpp.obj`; no compiler diagnostic was emitted |
+| Local focused/full unit tests | NOT RUN | Build did not complete |
+| A4.19 GitHub Actions | PENDING | Run will be recorded after pushing the implementation commit |
 
 ## Implemented modules
 
@@ -139,9 +192,9 @@ The following documented limitations remain:
 - WebSearchTool depends on a configured SearXNG endpoint and its JSON output.
   Live SearXNG behavior remains NOT RUN.
 - VisionAnalyzeTool depends on a model with image capability.
-- The approved ToolResultSerializer default limit is not implemented; its
-  oversized-result envelope contract needs clarification before it can be
-  implemented without inventing fields or byte-accounting semantics.
+- ToolResultSerializer is implemented under P3-D20/P3-D53/P3-D54. Its runtime
+  consumer call site remains outside Phase 3 because AgentLoop/conversation
+  history is not implemented in this scope.
 
 Do not treat Proposed/TBD details in the Design Drafts as Approved. In
 particular:
@@ -160,19 +213,16 @@ particular:
 
 ## Not implemented in this scope
 
-- `exec` is specified as a Proposed Tool in
-  [`phase-3-tool-specs.md`](./phase-3-tool-specs.md), but no `ExecTool` source,
-  registration, or Tool-level test exists. The separate Linux
+- ExecTool is Deferred beyond Phase 3 by P3-D55. It has no source,
+  registration, or Tool-level tests by design. The separate Linux
   [`NativeEnvironment`](../include/ogk/env/native_environment.hpp) process
-  runner is implemented and tested. P3-D50's approved output-UTF-8 behavior
-  remains unimplemented at the Tool layer; the rest of the ExecTool contract
-  remains Proposed/TBD.
-- `ToolResultSerializer` is described in the Overall Design and P3-D20 is
-  Approved, but the repository contains no implementation, integration call
-  site, or tests for it. The exact oversized-result envelope and byte-budget
-  details remain unresolved.
+  runner is implemented and tested; P3-D50 remains for a future Tool that
+  consumes process output.
+- ToolResultSerializer is implemented and covered by focused unit tests.
+  AgentLoop/conversation-history integration is outside Phase 3 and has no
+  current consumer call site.
 - AgentLoop, Harness, SandboxEnvironment, and Benchmark remain outside the
   Phase 3 scope.
 
-Resolve the approved serializer gap and P3-D50/ExecTool scope relationship
-before claiming the complete Phase 3 product scope.
+Phase 3 closure is pending completion of A4.19 validation and confirmation of
+the final CI result. ExecTool is not a Phase 3 deliverable under P3-D55.

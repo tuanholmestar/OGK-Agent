@@ -23,6 +23,7 @@
 #include <ogk/tools/tool_policy.hpp>
 #include <ogk/tools/tool_registry.hpp>
 #include <ogk/tools/tool_result.hpp>
+#include <ogk/tools/tool_result_serializer.hpp>
 #include <ogk/tools/tool_errors.hpp>
 #include <ogk/tools/todo_list_tool.hpp>
 #include <ogk/tools/web_search_tool.hpp>
@@ -2344,6 +2345,271 @@ int main()
                 move_assigned.error()->field_path == optional<string>("/resource"),
             "Move operations should preserve ToolResult state"
         );
+    }, passed, failed);
+
+    run_test("ToolResultSerializer serializes success and empty data", []()
+    {
+        const ToolResult empty = ToolResult::make_success();
+        const string serialized_empty = ToolResultSerializer::serialize(empty);
+        const json empty_json = json::parse(serialized_empty);
+        check(
+            empty_json == json{
+                {"success", true},
+                {"data", json::object()},
+                {"error", nullptr}
+            },
+            "Empty success should serialize with the complete result shape"
+        );
+        check(
+            serialized_empty == ToolResultSerializer::serialize(empty),
+            "Serialization should be deterministic"
+        );
+
+        const ToolResult success =
+            ToolResult::make_success({{"value", "sample"}});
+        const json success_json =
+            json::parse(ToolResultSerializer::serialize(success));
+        check(
+            success_json == json{
+                {"success", true},
+                {"data", {{"value", "sample"}}},
+                {"error", nullptr}
+            },
+            "Success should preserve object data and serialize error as null"
+        );
+    }, passed, failed);
+
+    run_test("ToolResultSerializer serializes errors and optional field paths", []()
+    {
+        const ToolResult with_path = ToolResult::make_error(
+            ErrorCode::InvalidArguments,
+            "Invalid option",
+            "/options/1"
+        );
+        const json with_path_json =
+            json::parse(ToolResultSerializer::serialize(with_path));
+        check(
+            with_path_json == json{
+                {"success", false},
+                {"data", nullptr},
+                {
+                    "error",
+                    {
+                        {"code", "INVALID_ARGUMENTS"},
+                        {"message", "Invalid option"},
+                        {"field_path", "/options/1"}
+                    }
+                }
+            },
+            "Error serialization should preserve ErrorInfo"
+        );
+
+        const ToolResult without_path = ToolResult::make_error(
+            ErrorCode::ExecutionFailed,
+            "Execution failed"
+        );
+        const json without_path_json =
+            json::parse(ToolResultSerializer::serialize(without_path));
+        check(
+            without_path_json["success"] == false &&
+                without_path_json["data"].is_null() &&
+                without_path_json["error"]["code"] == "EXECUTION_FAILED" &&
+                without_path_json["error"]["message"] == "Execution failed" &&
+                without_path_json["error"]["field_path"].is_null(),
+            "An absent field path should serialize as JSON null"
+        );
+    }, passed, failed);
+
+    run_test("ToolResultSerializer enforces the full 8192-byte boundary", []()
+    {
+        const auto expected_success = [](const json& data) {
+            json value = json::object();
+            value["success"] = true;
+            value["data"] = data;
+            value["error"] = nullptr;
+            return value;
+        };
+        const string empty_payload_json =
+            expected_success({{"value", ""}}).dump();
+        const std::size_t base_size = empty_payload_json.size();
+        const auto result_with_payload = [](std::size_t payload_size) {
+            return ToolResult::make_success({
+                {"value", string(payload_size, 'x')}
+            });
+        };
+
+        const string below = ToolResultSerializer::serialize(
+            result_with_payload(8191U - base_size)
+        );
+        check(
+            below.size() == 8191U &&
+                json::parse(below)["success"] == true,
+            "A result below the limit should remain a normal result"
+        );
+
+        const string exact = ToolResultSerializer::serialize(
+            result_with_payload(8192U - base_size)
+        );
+        check(
+            exact.size() == ToolResultSerializer::max_serialized_bytes &&
+                json::parse(exact) ==
+                    expected_success({
+                        {"value", string(8192U - base_size, 'x')}
+                    }),
+            "A normal result exactly at the limit should not be truncated"
+        );
+
+        const ToolResult oversized_result =
+            result_with_payload(8193U - base_size);
+        const string oversized_normal =
+            expected_success(oversized_result.data()).dump();
+        const string envelope =
+            ToolResultSerializer::serialize(oversized_result);
+        const json envelope_json = json::parse(envelope);
+        check(
+            envelope.size() == ToolResultSerializer::max_serialized_bytes &&
+                envelope_json["success"] == true &&
+                envelope_json["truncated"] == true &&
+                envelope_json["original_size_bytes"] ==
+                    oversized_normal.size() &&
+                envelope_json["preview"].is_string(),
+            "The 1-byte-over result should produce a valid near-limit envelope"
+        );
+        const string preview = envelope_json["preview"].get<string>();
+        check(
+            oversized_normal.compare(0, preview.size(), preview) == 0,
+            "Envelope preview should begin with the complete normal JSON"
+        );
+
+        const ToolResult oversized_error = ToolResult::make_error(
+            ErrorCode::ExecutionFailed,
+            string(9000, 'e')
+        );
+        const string oversized_error_normal =
+            json{
+                {"success", false},
+                {"data", nullptr},
+                {
+                    "error",
+                    {
+                        {"code", "EXECUTION_FAILED"},
+                        {"message", string(9000, 'e')},
+                        {"field_path", nullptr}
+                    }
+                }
+            }.dump();
+        const string oversized_error_serialized =
+            ToolResultSerializer::serialize(oversized_error);
+        const json oversized_error_envelope =
+            json::parse(oversized_error_serialized);
+        check(
+            oversized_error_envelope["success"] == false &&
+                oversized_error_envelope["truncated"] == true &&
+                oversized_error_envelope["original_size_bytes"] ==
+                    oversized_error_normal.size() &&
+                oversized_error_serialized.size() <=
+                    ToolResultSerializer::max_serialized_bytes,
+            "An oversized error should preserve its status in a bounded envelope"
+        );
+    }, passed, failed);
+
+    run_test("ToolResultSerializer preview preserves UTF-8 boundaries", []()
+    {
+        string utf8_payload;
+        for (std::size_t index = 0; index < 10000; ++index) {
+            utf8_payload += "\xc3\xa9";
+        }
+
+        const ToolResult result =
+            ToolResult::make_success({{"text", utf8_payload}});
+        json normal = json::object();
+        normal["success"] = true;
+        normal["data"] = result.data();
+        normal["error"] = nullptr;
+        const string normal_json = normal.dump();
+
+        const string serialized = ToolResultSerializer::serialize(result);
+        const json envelope = json::parse(serialized);
+        const string preview = envelope["preview"].get<string>();
+        check(
+            envelope["truncated"] == true &&
+                serialized.size() <= ToolResultSerializer::max_serialized_bytes &&
+                preview.size() < normal_json.size() &&
+                normal_json.compare(0, preview.size(), preview) == 0,
+            "The UTF-8 preview should be a bounded prefix of normal JSON"
+        );
+        check(
+            static_cast<unsigned char>(normal_json[preview.size()]) == 0xc3,
+            "The preview should stop before a complete two-byte character"
+        );
+    }, passed, failed);
+
+    run_test("ToolResultSerializer rejects invalid UTF-8", []()
+    {
+        const string invalid_utf8("\xc3\x28", 2);
+        json invalid_value = json::object();
+        invalid_value["text"] = invalid_utf8;
+        json invalid_key = json::object();
+        invalid_key[invalid_utf8] = true;
+
+        for (const json& data : {invalid_value, invalid_key}) {
+            bool caught = false;
+            try {
+                (void)ToolResultSerializer::serialize(
+                    ToolResult::make_success(data)
+                );
+            }
+            catch (const ToolResultSerializationError&) {
+                caught = true;
+            }
+            check(caught, "Invalid UTF-8 should fail serialization explicitly");
+        }
+    }, passed, failed);
+
+    run_test("ToolResultSerializer rejects non-JSON extension values", []()
+    {
+        json binary_value = json::object();
+        binary_value["value"] = json::binary({0xff});
+        json discarded_value = json::object();
+        discarded_value["value"] = json::discarded();
+
+        for (const json& data : {binary_value, discarded_value}) {
+            bool caught = false;
+            try {
+                (void)ToolResultSerializer::serialize(
+                    ToolResult::make_success(data)
+                );
+            }
+            catch (const ToolResultSerializationError&) {
+                caught = true;
+            }
+            check(
+                caught,
+                "Non-JSON extension values should fail serialization"
+            );
+        }
+    }, passed, failed);
+
+    run_test("ToolResultSerializer rejects non-finite numbers", []()
+    {
+        const array<double, 3> values{
+            numeric_limits<double>::quiet_NaN(),
+            numeric_limits<double>::infinity(),
+            -numeric_limits<double>::infinity()
+        };
+
+        for (const double value : values) {
+            bool caught = false;
+            try {
+                (void)ToolResultSerializer::serialize(
+                    ToolResult::make_success({{"value", value}})
+                );
+            }
+            catch (const ToolResultSerializationError&) {
+                caught = true;
+            }
+            check(caught, "Non-finite numbers should fail serialization");
+        }
     }, passed, failed);
 
     run_test("Tool interface dispatches through base reference", []()

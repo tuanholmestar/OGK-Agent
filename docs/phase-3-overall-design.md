@@ -125,7 +125,7 @@ Các ErrorCode runtime:
 
 | Tool | Implementation | Chức năng |
 |---|---|---|
-| `exec` | ExecTool | Thực thi process |
+| `exec` | ExecTool (Deferred theo P3-D55) | Thực thi process |
 | `read_file` | FileTool (Read) | Đọc file văn bản |
 | `write_file` | FileTool (Write) | Ghi file văn bản |
 | `web_search` | WebSearchTool | Tìm kiếm thông tin |
@@ -136,7 +136,9 @@ Các ErrorCode runtime:
 | `vision_analyze` | VisionAnalyzeTool | Phân tích hình ảnh |
 | `clarify` | ClarifyTool | Yêu cầu người dùng làm rõ |
 
-Có 10 Tool operations và 8 implementation classes.
+Danh sách thiết kế gồm 10 Tool operations; hiện có 9 operations được implement
+trong build. `exec` được Deferred khỏi Phase 3 theo P3-D55. Bảng này là
+inventory thiết kế, không phải báo cáo trạng thái implementation.
 
 FileTool và MemoryTool có thể dùng chung implementation class nhưng phải được khởi tạo thành các instance riêng, mỗi instance đại diện cho một operation và một tên Tool duy nhất.
 
@@ -273,6 +275,85 @@ Khi dữ liệu vượt giới hạn, serializer tạo envelope JSON hợp lệ,
 
 Giới hạn 8 KiB không thay thế việc quản lý context/token budget của AgentLoop.
 
+#### Approved contract — P3-D53 và P3-D54
+
+Contract này bổ sung cho P3-D20, đã được project owner phê duyệt trong A4.19.
+P3-D20 tiếp tục xác định giới hạn mặc định; P3-D53 xác định JSON contract và
+quy tắc byte/preview; P3-D54 xác định error channel khi dữ liệu không thể
+serialize an toàn.
+
+Giá trị serialization thông thường là một JSON object compact gồm đúng ba
+field top-level:
+
+```json
+{
+  "success": true,
+  "data": {},
+  "error": null
+}
+```
+
+Với kết quả lỗi, giá trị là:
+
+```json
+{
+  "success": false,
+  "data": null,
+  "error": {
+    "code": "INVALID_ARGUMENTS",
+    "message": "Invalid arguments",
+    "field_path": null
+  }
+}
+```
+
+Với kết quả lỗi, `success` là `false`, `data` là JSON `null`, và `error` là
+object gồm đúng `code`, `message`, `field_path`. `code` là chuỗi ổn định trả
+về bởi `to_string(ErrorCode)`; `message` là string; `field_path` là string
+hoặc JSON `null` nếu `ErrorInfo::field_path` không có giá trị. Kết quả thành
+công dùng `error: null`. Serializer không được bỏ `data` hoặc `error`.
+
+Serialize toàn bộ object thông thường thành UTF-8 JSON compact. Giới hạn 8 KiB
+là 8.192 byte cho *toàn bộ chuỗi JSON được trả về*, bao gồm cả envelope; không
+phải số ký tự hoặc chỉ riêng số byte preview. Nếu serialization thông thường
+có đúng 8.192 byte, trả nguyên vẹn. `original_size_bytes` là số byte của
+serialization thông thường compact đầy đủ trước khi tạo envelope.
+
+Nếu serialization thông thường vượt 8.192 byte, trả về JSON envelope compact
+với đúng cấu trúc:
+
+```json
+{
+  "success": true,
+  "truncated": true,
+  "original_size_bytes": 9000,
+  "preview": "{\"data\":{},\"error\":null,\"success\":true}"
+}
+```
+
+`success` giữ trạng thái ban đầu; `truncated` là boolean `true`;
+`original_size_bytes` là số nguyên không âm; `preview` là string. Preview là
+prefix dài nhất vẫn hợp lệ UTF-8 của serialization JSON thông thường đầy đủ,
+sao cho envelope compact sau khi JSON-escape preview không vượt 8.192 byte.
+Preview có thể kết thúc trước khi JSON thông thường hoàn chỉnh; nó là văn bản
+chẩn đoán, không phải JSON value thứ hai. Envelope luôn phải là JSON hợp lệ
+và nằm trong giới hạn 8 KiB. Không cắt trực tiếp JSON thông thường đã
+serialize. Envelope cố định phải vừa với preview rỗng.
+
+Output dùng kiểu `nlohmann::json` hiện có, thứ tự key object xác định và
+serialization compact. Giới hạn không cấu hình. Trước khi serialize, kiểm tra
+đệ quy UTF-8 ở mọi string/key và từ chối mọi số floating-point không hữu hạn.
+Các giá trị extension không thuộc JSON (`binary`, `discarded`) cũng bị từ
+chối. Các lỗi này, cũng như lỗi JSON serialization, ném
+`ToolResultSerializationError` (subclass của `std::runtime_error`); không tạo
+ToolResult fallback, không thay thế dữ liệu, và không trả output một phần.
+
+Test contract: success/error mapping, output parse JSON, serialization lặp lại
+cho cùng output, kích thước dưới/đúng/vượt 8.192 byte, envelope hợp lệ và
+không vượt giới hạn, `original_size_bytes` chính xác, preview UTF-8-safe, dữ
+liệu rỗng, envelope gần giới hạn, invalid UTF-8, NaN/Infinity, và extension
+values không thuộc JSON.
+
 ---
 
 ## 4. Environment
@@ -318,6 +399,11 @@ Các giới hạn thiết kế:
 Khi timeout hoặc vượt giới hạn output, process phải được kết thúc và thu hồi tài nguyên đúng cách.
 
 Trên Linux cần xử lý process group, không chỉ process cha.
+
+Theo P3-D55, ExecTool được Deferred sang execution/runtime phase và không
+thuộc deliverable Phase 3. P3-D50 vẫn Approved cho Tool tiêu thụ process
+output trong tương lai; việc áp dụng P3-D50 thuộc consumer Tool, không
+đổi `ProcessResult` byte-vector contract.
 
 ### 4.4. File Operations
 
@@ -795,11 +881,14 @@ Không dùng `Required` làm trạng thái.
 | P3-D47 | Unsupported keywords và các tính năng ngoài subset không được triển khai | Approved | Interface Specification |
 | P3-D48 | Required phải là danh sách string duy nhất và mọi tên đều phải khai báo trong properties | Approved | Interface Specification |
 | P3-D49 | additionalProperties chỉ nhận boolean; mặc định true; false từ chối key không khai báo | Approved | Interface Specification |
-| P3-D50 | stdout và stderr của process phải là UTF-8 hợp lệ; nếu một trong hai stream không hợp lệ, trả `ExecutionFailed` và không đưa nội dung của stream nào vào kết quả | Approved | Người dùng |
+| P3-D50 | Tool tiêu thụ process output phải xác thực UTF-8 cho cả stdout và stderr; nếu một stream không hợp lệ, trả `ExecutionFailed` và không đưa nội dung của stream nào vào kết quả | Approved | Người dùng |
 | P3-D51 | `^` ưu tiên cao hơn unary `+`/`-`, kết hợp phải; unary vẫn hợp lệ ở phía số mũ | Approved | Người dùng |
 | P3-D52 | TodoList MVP lưu tối đa 100 task | Approved | Người dùng |
+| P3-D53 | ToolResultSerializer dùng success/error JSON mapping và oversized envelope theo contract §3.8; 8.192-byte cap áp dụng toàn bộ output, original size tính trên normal compact JSON, preview là UTF-8-safe prefix | Approved | Người dùng (A4.19) |
+| P3-D54 | ToolResultSerializer từ chối invalid UTF-8, non-finite numbers, non-JSON extension values và JSON serialization failures bằng `ToolResultSerializationError`, không trả partial/fallback output | Approved | Người dùng (A4.19; failure channel delegated) |
+| P3-D55 | ExecTool được Deferred khỏi Phase 3 sang execution/runtime phase; P3-D50 giữ nguyên cho future process-output consumer | Deferred | Người dùng (A4.19) |
 
-**Lưu ý về Decision Register:** P3-D01 đến P3-D25 là các quyết định đã được xác nhận trong ngữ cảnh tài liệu hiện tại; P3-D26 đến P3-D49 đồng bộ theo Interface Specification đã Approved. P3-D50 đến P3-D52 là các quyết định được người dùng phê duyệt trong đợt hoàn thiện thiết kế này. Historical reconciliation: **Unavailable — No historical source provided.** Không có nguồn lịch sử độc lập để xác minh mapping giữa register P3-D01–D40 cũ và register hiện tại; historical mapping và historical approval status là **Unknown / Unverified**. Không suy luận mapping dựa trên ID trùng nhau hoặc trạng thái hiện tại. Kết luận này không thay đổi nội dung hoặc trạng thái của các quyết định hiện tại.
+**Lưu ý về Decision Register:** P3-D01 đến P3-D25 là các quyết định đã được xác nhận trong ngữ cảnh tài liệu hiện tại; P3-D26 đến P3-D49 đồng bộ theo Interface Specification đã Approved. P3-D50 đến P3-D54 được project owner phê duyệt trong A4.19; failure channel P3-D54 được giao cho implementation lựa chọn theo convention hiện có. P3-D55 là quyết định Deferred do project owner xác nhận trong A4.19. Historical reconciliation: **Unavailable — No historical source provided.** Không có nguồn lịch sử độc lập để xác minh mapping giữa register P3-D01–D40 cũ và register hiện tại; historical mapping và historical approval status là **Unknown / Unverified**. Không suy luận mapping dựa trên ID trùng nhau hoặc trạng thái hiện tại. Kết luận này không thay đổi nội dung hoặc trạng thái của các quyết định hiện tại.
 
 ### 12.3. Các nội dung còn Proposed hoặc Deferred
 
@@ -808,11 +897,12 @@ Kết quả đối chiếu register lịch sử là **Unavailable — No histori
 | Nội dung | Trạng thái | Nguồn |
 |---|---|---|
 | Error mapping khi TodoList đạt capacity 100 và hành vi không thay đổi trạng thái khi add thất bại | Proposed | Thiết kế |
-| Chi tiết API, JSON Schema, output, error mapping và test contract cho từng Tool | Proposed | Thiết kế |
+| Chi tiết API, JSON Schema, output, error mapping và test contract cho từng Tool chưa được phê duyệt đầy đủ | Proposed | Thiết kế |
 | HttpClient API contract và Module A behavior theo Section 4 của `phase-3-api-contracts.md` | Approved | Chủ dự án |
 | Các API contract cụ thể cho ToolRegistry, Environment, MemoryStore và UserInteraction | Proposed | Thiết kế |
 | ID generation/reuse policy của TodoList | Proposed | Thiết kế |
 | Các chi tiết chưa được quyết định trong phase-3-tool-specs.md và phase-3-api-contracts.md (nội dung cụ thể còn chưa xác định được ghi TBD) | Proposed | Thiết kế |
+| ExecTool contract | Deferred theo P3-D55; các chi tiết Proposed/TBD không được triển khai trong Phase 3 | Người dùng (A4.19) |
 
 Không được coi các nội dung Proposed/TBD trong bảng hoặc tài liệu đặc tả là phê duyệt mặc định.
 
@@ -820,9 +910,14 @@ Không được coi các nội dung Proposed/TBD trong bảng hoặc tài liệu
 
 ## 13. Implementation Plan
 
-Phase 3 chưa được triển khai. Chỉ bắt đầu implementation sau khi các tài liệu thiết kế bắt buộc được phê duyệt; hiện Overall Design vẫn là Design Draft và các nội dung còn Proposed/Deferred chưa được xem là quyết định được duyệt.
+Implementation cho các deliverable Approved trong phạm vi Phase 3 đã hoàn
+tất; A4.19 validation và quyết định đóng phase được ghi nhận trong
+`phase-3-handover.md`. ExecTool được Deferred sang execution/runtime phase
+theo P3-D55; các nội dung Proposed/TBD khác không tự trở thành deliverable.
+Danh sách dưới đây ghi lại trình tự implementation ban đầu, không phải danh
+sách công việc đang chờ thực hiện.
 
-Triển khai theo thứ tự sau khi điều kiện phê duyệt được đáp ứng:
+Trình tự triển khai ban đầu:
 
 1. Khóa tài liệu thiết kế và Interface Specification.
 2. Tạo Tool interface và ToolResult.
