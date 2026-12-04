@@ -1,4 +1,7 @@
 #include <ogk/infrastructure/memory_store.hpp>
+#include <ogk/tools/memory_tool.hpp>
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -198,6 +201,63 @@ int main()
         check(first.memory_id != second.memory_id,
             "Duplicate records should have distinct identifiers");
         check(found.size() == 2, "Duplicate content was discarded");
+    }, passed, failed);
+
+    run_test("MemoryTools round-trip records through SQLiteMemoryStore", []()
+    {
+        TemporaryDirectory directory;
+        SQLiteMemoryStore store(directory.database_path());
+        ogk::tools::MemorySaveTool save_tool(store);
+        ogk::tools::MemorySearchTool search_tool(store);
+
+        const auto first_result = save_tool.execute({
+            {"content", "first matching memory"},
+            {"tags", nlohmann::json::array({"topic", "first"})}
+        });
+        const auto second_result = save_tool.execute({
+            {"content", "second matching memory"},
+            {"tags", nlohmann::json::array({"topic", "second"})}
+        });
+        const nlohmann::json first = first_result.data();
+        const nlohmann::json second = second_result.data();
+        const auto search = search_tool.execute({
+            {"query", "matching"},
+            {"limit", 50}
+        });
+
+        check(
+            first_result.success() &&
+                second_result.success() &&
+                first["memory_id"].is_number_integer() &&
+                first["created"].is_number_integer() &&
+                second["memory_id"].is_number_integer() &&
+                search.success() &&
+                search.data()["results"].size() == 2,
+            "MemoryTools should save and retrieve multiple SQLite records"
+        );
+
+        bool first_restored = false;
+        bool second_restored = false;
+        for (const nlohmann::json& record : search.data()["results"]) {
+            if (record["memory_id"] == first["memory_id"]) {
+                first_restored =
+                    record["content"] == "first matching memory" &&
+                    record["tags"] ==
+                        nlohmann::json::array({"topic", "first"}) &&
+                    record["created"] == first["created"];
+            }
+            if (record["memory_id"] == second["memory_id"]) {
+                second_restored =
+                    record["content"] == "second matching memory" &&
+                    record["tags"] ==
+                        nlohmann::json::array({"topic", "second"}) &&
+                    record["created"] == second["created"];
+            }
+        }
+        check(
+            first_restored && second_restored,
+            "MemoryTools should preserve content, tags, IDs, and timestamps"
+        );
     }, passed, failed);
 
     run_test("database open failure is reported", []()

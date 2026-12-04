@@ -1,11 +1,13 @@
 
 #include "support/fake_environment.hpp"
+#include "support/mock_memory_store.hpp"
 #include "support/mock_http_client.hpp"
 
 #include <ogk/infrastructure/http_client.hpp>
 #include <ogk/llm/llm_errors.hpp>
 #include <ogk/llm/ollama_client.hpp>
 #include <ogk/tools/calculator_tool.hpp>
+#include <ogk/tools/memory_tool.hpp>
 #include <ogk/tools/read_file_tool.hpp>
 #include <ogk/tools/tool.hpp>
 #include <ogk/tools/tool_error.hpp>
@@ -40,6 +42,7 @@ using namespace ogk::env;
 using namespace ogk::env::testing;
 using namespace ogk::tools;
 using ogk::infrastructure::testing::MockHttpClient;
+using ogk::infrastructure::testing::MockMemoryStore;
 using namespace std;
 using json = nlohmann::json;
 
@@ -3049,6 +3052,239 @@ int main()
                 result.data()["results"][0]["snippet"].get<string>().size() ==
                     12000,
             "Snippet truncation should retain exactly 4000 UTF-8 code points"
+        );
+    }, passed, failed);
+
+    run_test("MemorySaveTool saves default and supplied tags", []()
+    {
+        MockMemoryStore store;
+        MemorySaveTool tool(store);
+        const ToolResult no_tags = tool.execute({
+            {"content", "remember this"}
+        });
+        const vector<string> tags{"work", "important"};
+        const ToolResult with_tags = tool.execute({
+            {"content", "remember that"},
+            {"tags", tags}
+        });
+
+        check(
+            tool.name() == "memory_save" &&
+                no_tags.success() &&
+                no_tags.data()["memory_id"].is_number_integer() &&
+                no_tags.data()["memory_id"] == 1 &&
+                no_tags.data()["created"].is_number_integer() &&
+                no_tags.data()["created"] == 1'735'689'600 &&
+                store.saved_records[0].tags.empty() &&
+                with_tags.success() &&
+                with_tags.data()["memory_id"] == 2 &&
+                store.last_saved_content == "remember that" &&
+                store.last_saved_tags == tags,
+            "memory_save should return store metadata and pass through tags"
+        );
+    }, passed, failed);
+
+    run_test("MemorySaveTool validates content and the 20-tag limit", []()
+    {
+        MockMemoryStore store;
+        MemorySaveTool tool(store);
+        vector<string> twenty_tags;
+        for (int index = 0; index < 20; ++index) {
+            twenty_tags.push_back("tag-" + to_string(index));
+        }
+        const ToolResult accepted = tool.execute({
+            {"content", "twenty tags"},
+            {"tags", twenty_tags}
+        });
+        vector<string> twenty_one_tags = twenty_tags;
+        twenty_one_tags.push_back("extra");
+        const ToolResult too_many = tool.execute({
+            {"content", "too many tags"},
+            {"tags", twenty_one_tags}
+        });
+        const ToolResult empty_content = tool.execute({{"content", ""}});
+        const ToolResult missing_content = tool.execute(json::object());
+        const ToolResult non_string_tag = tool.execute({
+            {"content", "invalid tag"},
+            {"tags", json::array({"valid", 7})}
+        });
+        const ToolResult extra_argument = tool.execute({
+            {"content", "closed schema"},
+            {"unknown", true}
+        });
+
+        check(
+            accepted.success() &&
+                store.saved_records[0].tags == twenty_tags &&
+                !too_many.success() &&
+                too_many.error()->code == ErrorCode::InvalidArguments &&
+                too_many.error()->field_path == optional<string>("/tags") &&
+                !empty_content.success() &&
+                empty_content.error()->code == ErrorCode::InvalidArguments &&
+                empty_content.error()->field_path ==
+                    optional<string>("/content") &&
+                !missing_content.success() &&
+                !non_string_tag.success() &&
+                !extra_argument.success() &&
+                store.save_calls == 1,
+            "memory_save should reject invalid fields before storing"
+        );
+    }, passed, failed);
+
+    run_test("MemorySaveTool preserves duplicate content and maps failures", []()
+    {
+        MockMemoryStore duplicate_store;
+        MemorySaveTool duplicate_tool(duplicate_store);
+        const ToolResult first = duplicate_tool.execute({
+            {"content", "duplicate"}
+        });
+        const ToolResult second = duplicate_tool.execute({
+            {"content", "duplicate"}
+        });
+        check(
+            first.success() &&
+                second.success() &&
+                duplicate_store.saved_records.size() == 2 &&
+                first.data()["memory_id"] != second.data()["memory_id"],
+            "memory_save must leave duplicate policy to MemoryStore"
+        );
+
+        MockMemoryStore failing_store;
+        failing_store.save_failure = MockMemoryStore::Failure::Unavailable;
+        MemorySaveTool failing_tool(failing_store);
+        const ToolResult unavailable = failing_tool.execute({
+            {"content", "storage error"}
+        });
+        failing_store.save_failure = MockMemoryStore::Failure::Other;
+        const ToolResult failed = failing_tool.execute({
+            {"content", "storage error"}
+        });
+        check(
+            !unavailable.success() &&
+                unavailable.error()->code == ErrorCode::ResourceUnavailable &&
+                !failed.success() &&
+                failed.error()->code == ErrorCode::ExecutionFailed &&
+                unavailable.error()->message.find("simulated") == string::npos,
+            "memory_save should map known MemoryStore failures safely"
+        );
+    }, passed, failed);
+
+    run_test("MemorySearchTool passes query and serializes records", []()
+    {
+        MockMemoryStore store;
+        store.search_records = {
+            {41, "First memory", {"one", "two"}, 1'700'000'001},
+            {42, "Second memory", {}, 1'700'000'002}
+        };
+        MemorySearchTool tool(store);
+        const ToolResult result = tool.execute({{"query", "memory needle"}});
+        const json expected = {
+            {"results", json::array({
+                {
+                    {"memory_id", 41},
+                    {"content", "First memory"},
+                    {"tags", json::array({"one", "two"})},
+                    {"created", 1'700'000'001}
+                },
+                {
+                    {"memory_id", 42},
+                    {"content", "Second memory"},
+                    {"tags", json::array()},
+                    {"created", 1'700'000'002}
+                }
+            })}
+        };
+        check(
+            tool.name() == "memory_search" &&
+                result.success() &&
+                result.data() == expected &&
+                store.last_query == "memory needle" &&
+                store.last_limit == 10,
+            "memory_search should default to 10 and serialize store records"
+        );
+
+        store.search_records.clear();
+        const ToolResult empty = tool.execute({{"query", "no match"}});
+        check(
+            empty.success() &&
+                empty.data() == json{{"results", json::array()}} &&
+                store.last_query == "no match",
+            "memory_search should return an empty results array"
+        );
+    }, passed, failed);
+
+    run_test("MemorySearchTool forwards limit bounds and rejects invalid input", []()
+    {
+        MockMemoryStore store;
+        store.search_records = {
+            {1, "First", {}, 100},
+            {2, "Second", {}, 200}
+        };
+        MemorySearchTool tool(store);
+        const ToolResult minimum = tool.execute({
+            {"query", "first"}, {"limit", 1}
+        });
+        const bool passed_minimum =
+            minimum.success() &&
+            minimum.data()["results"].size() == 1 &&
+            store.last_limit == 1;
+        const ToolResult maximum = tool.execute({
+            {"query", "all"}, {"limit", 50}
+        });
+        check(
+            passed_minimum &&
+                maximum.success() &&
+                maximum.data()["results"].size() == 2 &&
+                store.last_limit == 50,
+            "memory_search should pass limits 1 and 50 to MemoryStore"
+        );
+
+        const std::size_t calls_before_validation = store.search_calls;
+        const array<json, 5> invalid_limits{{0, 51, -1, 1.5, "10"}};
+        for (const json& invalid_limit : invalid_limits) {
+            const ToolResult result = tool.execute({
+                {"query", "query"},
+                {"limit", invalid_limit}
+            });
+            check(
+                !result.success() &&
+                    result.error()->code == ErrorCode::InvalidArguments &&
+                    result.error()->field_path == optional<string>("/limit"),
+                "memory_search should reject limits outside 1-50"
+            );
+        }
+        const ToolResult empty_query = tool.execute({{"query", ""}});
+        const ToolResult missing_query = tool.execute({{"limit", 10}});
+        const ToolResult extra_argument = tool.execute({
+            {"query", "query"}, {"other", true}
+        });
+        check(
+            !empty_query.success() &&
+                empty_query.error()->field_path ==
+                    optional<string>("/query") &&
+                !missing_query.success() &&
+                !extra_argument.success() &&
+                store.search_calls == calls_before_validation,
+            "Invalid memory_search arguments must not reach MemoryStore"
+        );
+    }, passed, failed);
+
+    run_test("MemorySearchTool maps MemoryStore failures", []()
+    {
+        MockMemoryStore store;
+        store.search_failure = MockMemoryStore::Failure::Unavailable;
+        MemorySearchTool tool(store);
+        const ToolResult unavailable = tool.execute({{"query", "query"}});
+        store.search_failure = MockMemoryStore::Failure::Other;
+        const ToolResult failed = tool.execute({{"query", "query"}});
+
+        check(
+            !unavailable.success() &&
+                unavailable.error()->code == ErrorCode::ResourceUnavailable &&
+                !failed.success() &&
+                failed.error()->code == ErrorCode::ExecutionFailed &&
+                unavailable.error()->message.find("simulated") == string::npos,
+            "memory_search should map known MemoryStore failures safely"
         );
     }, passed, failed);
 

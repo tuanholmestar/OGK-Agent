@@ -44,6 +44,7 @@ add_library(ogk_agent
     src/tools/tool_error.cpp
     src/tools/calculator_tool.cpp
     src/tools/read_file_tool.cpp
+    src/tools/memory_tool.cpp
     src/tools/json_schema_validator.cpp
     src/tools/tool_policy.cpp
     src/tools/tool_registry.cpp
