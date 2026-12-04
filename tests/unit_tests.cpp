@@ -2,6 +2,7 @@
 #include "support/fake_environment.hpp"
 #include "support/mock_memory_store.hpp"
 #include "support/mock_http_client.hpp"
+#include "support/mock_vision_llm_client.hpp"
 
 #include <ogk/infrastructure/http_client.hpp>
 #include <ogk/llm/llm_errors.hpp>
@@ -18,6 +19,7 @@
 #include <ogk/tools/tool_errors.hpp>
 #include <ogk/tools/todo_list_tool.hpp>
 #include <ogk/tools/web_search_tool.hpp>
+#include <ogk/tools/vision_analyze_tool.hpp>
 #include <ogk/tools/write_file_tool.hpp>
 
 #include <nlohmann/json.hpp>
@@ -43,6 +45,7 @@ using namespace ogk::env::testing;
 using namespace ogk::tools;
 using ogk::infrastructure::testing::MockHttpClient;
 using ogk::infrastructure::testing::MockMemoryStore;
+using ogk::llm::testing::MockVisionLLMClient;
 using namespace std;
 using json = nlohmann::json;
 
@@ -1877,6 +1880,7 @@ int main()
         auto mock = make_unique<MockHttpClient>();
         MockHttpClient* mock_view = mock.get();
         mock->enqueue_response(make_test_ollama_response());
+        mock->enqueue_response(make_test_ollama_response());
         OllamaClient client(make_test_ollama_config(), std::move(mock));
 
         Message user_message{
@@ -1948,6 +1952,18 @@ int main()
                 serialized["options"]["seed"] == 42 &&
                 serialized["options"]["stop"].size() == 2,
             "All configured generation options should remain serialized"
+        );
+
+        ChatRequest override_request;
+        override_request.messages.push_back(user_message);
+        override_request.model = "vision-model";
+        (void)client.chat(override_request);
+        const json serialized_override = json::parse(
+            mock_view->request_history()[1].body
+        );
+        check(
+            serialized_override["model"] == "vision-model",
+            "A per-request model should override the configured default"
         );
     }, passed, failed);
 
@@ -2754,6 +2770,268 @@ int main()
                 !extra_field.success() &&
                 environment.call_counters().write_text == 0,
             "WriteFileTool should reject invalid input before calling Environment"
+        );
+    }, passed, failed);
+
+    run_test("VisionAnalyzeTool analyzes image with default model", []()
+    {
+        FakeEnvironment environment;
+        MockVisionLLMClient llm_client;
+        const vector<byte> image =
+            ogk::llm::testing::test_support::make_png_bytes();
+        environment.add_binary_file("images/photo.data", image);
+        VisionAnalyzeTool tool(environment, llm_client, "vision-default");
+
+        const ToolResult result = tool.execute({
+            {"image_path", "images/photo.data"}
+        });
+        const json schema = tool.parameters();
+
+        check(
+            tool.name() == "vision_analyze" &&
+                result.success() &&
+                result.data() == json{{"analysis", "Image analysis"}} &&
+                schema["required"] == json::array({"image_path"}) &&
+                schema["additionalProperties"] == false &&
+                schema["properties"].contains("prompt") &&
+                schema["properties"].contains("model"),
+            "VisionAnalyzeTool should return analysis and expose its schema"
+        );
+        check(
+            llm_client.requests.size() == 1 &&
+                llm_client.requests[0].model ==
+                    optional<string>("vision-default") &&
+                llm_client.requests[0].tools.empty() &&
+                llm_client.requests[0].messages.size() == 1 &&
+                llm_client.requests[0].messages[0].role == MessageRole::User &&
+                llm_client.requests[0].messages[0].content.size() == 2 &&
+                get<TextContent>(
+                    llm_client.requests[0].messages[0].content[0]
+                ).text == "Describe the image." &&
+                ogk::llm::testing::test_support::decode_base64(
+                    get<ImageContent>(
+                        llm_client.requests[0].messages[0].content[1]
+                    ).base64_data
+                ) == image,
+            "The request should contain only the default prompt and exact image"
+        );
+    }, passed, failed);
+
+    run_test("VisionAnalyzeTool honors prompt and model overrides", []()
+    {
+        FakeEnvironment environment;
+        MockVisionLLMClient llm_client;
+        const vector<byte> image =
+            ogk::llm::testing::test_support::make_png_bytes();
+        environment.add_binary_file("images/renamed.jpg", image);
+        VisionAnalyzeTool tool(environment, llm_client, "configured-model");
+
+        const ToolResult result = tool.execute({
+            {"image_path", "images/renamed.jpg"},
+            {"prompt", "Նկարագրիր այս նկարը"},
+            {"model", "vision-override"}
+        });
+
+        check(
+            result.success() &&
+                llm_client.requests.size() == 1 &&
+                llm_client.requests[0].model ==
+                    optional<string>("vision-override") &&
+                get<TextContent>(
+                    llm_client.requests[0].messages[0].content[0]
+                ).text == "Նկարագրիր այս նկարը" &&
+                ogk::llm::testing::test_support::decode_base64(
+                    get<ImageContent>(
+                        llm_client.requests[0].messages[0].content[1]
+                    ).base64_data
+                ) == image,
+            "Overrides should be forwarded and image type should ignore extension"
+        );
+    }, passed, failed);
+
+    run_test("VisionAnalyzeTool accepts JPEG content regardless of extension", []()
+    {
+        FakeEnvironment environment;
+        MockVisionLLMClient llm_client;
+        const vector<byte> image =
+            ogk::llm::testing::test_support::make_jpeg_bytes();
+        environment.add_binary_file("images/photo.png", image);
+        VisionAnalyzeTool tool(environment, llm_client, "vision-default");
+
+        const ToolResult result = tool.execute({
+            {"image_path", "images/photo.png"}
+        });
+
+        check(
+            result.success() &&
+                llm_client.requests.size() == 1 &&
+                ogk::llm::testing::test_support::decode_base64(
+                    get<ImageContent>(
+                        llm_client.requests[0].messages[0].content[1]
+                    ).base64_data
+                ) == image,
+            "JPEG bytes should be accepted even when the path ends in .png"
+        );
+    }, passed, failed);
+
+    run_test("VisionAnalyzeTool rejects invalid arguments and malformed images", []()
+    {
+        FakeEnvironment environment;
+        MockVisionLLMClient llm_client;
+        environment.add_binary_file("images/empty.png", {});
+        environment.add_binary_file(
+            "images/broken.jpg",
+            {byte{0x89}, byte{0x50}, byte{0x4e}}
+        );
+        VisionAnalyzeTool tool(environment, llm_client, "vision-default");
+
+        const ToolResult missing = tool.execute({{"prompt", "describe"}});
+        const ToolResult empty_path = tool.execute({{"image_path", ""}});
+        const ToolResult invalid_prompt = tool.execute({
+            {"image_path", "images/empty.png"}, {"prompt", true}
+        });
+        const ToolResult empty_model = tool.execute({
+            {"image_path", "images/empty.png"}, {"model", ""}
+        });
+        const ToolResult extra_field = tool.execute({
+            {"image_path", "images/empty.png"}, {"extra", "value"}
+        });
+        const ToolResult empty_image = tool.execute({
+            {"image_path", "images/empty.png"}
+        });
+        const ToolResult malformed_image = tool.execute({
+            {"image_path", "images/broken.jpg"}
+        });
+
+        check(
+            !missing.success() &&
+                missing.error()->code == ErrorCode::InvalidArguments &&
+                !empty_path.success() &&
+                !invalid_prompt.success() &&
+                !empty_model.success() &&
+                !extra_field.success() &&
+                !empty_image.success() &&
+                empty_image.error()->code == ErrorCode::InvalidArguments &&
+                !malformed_image.success() &&
+                malformed_image.error()->code == ErrorCode::InvalidArguments &&
+                llm_client.requests.empty(),
+            "Invalid input and malformed images should fail before LLM execution"
+        );
+    }, passed, failed);
+
+    run_test("VisionAnalyzeTool maps Environment errors", []()
+    {
+        FakeEnvironment environment;
+        MockVisionLLMClient llm_client;
+        VisionAnalyzeTool tool(environment, llm_client, "vision-default");
+
+        const ToolResult missing = tool.execute({
+            {"image_path", "images/missing.png"}
+        });
+        environment.set_read_binary_error(
+            EnvironmentErrorKind::PermissionDenied,
+            "Private path detail"
+        );
+        const ToolResult denied = tool.execute({
+            {"image_path", "images/denied.png"}
+        });
+        environment.clear_read_binary_error();
+        environment.set_read_binary_error(
+            EnvironmentErrorKind::ResourceUnavailable,
+            "Private environment detail"
+        );
+        const ToolResult unavailable = tool.execute({
+            {"image_path", "images/unavailable.png"}
+        });
+
+        check(
+            !missing.success() &&
+                missing.error()->code == ErrorCode::ResourceNotFound &&
+                !denied.success() &&
+                denied.error()->code == ErrorCode::PermissionDenied &&
+                !unavailable.success() &&
+                unavailable.error()->code == ErrorCode::ResourceUnavailable &&
+                llm_client.requests.empty(),
+            "Environment failures should map to safe ToolResult errors"
+        );
+    }, passed, failed);
+
+    run_test("VisionAnalyzeTool enforces the 10 MiB limit", []()
+    {
+        FakeEnvironment environment;
+        MockVisionLLMClient llm_client;
+        vector<byte> oversized =
+            ogk::llm::testing::test_support::make_png_bytes();
+        oversized.resize(10 * 1024 * 1024 + 1, byte{0x00});
+        environment.add_binary_file("images/large.png", std::move(oversized));
+        VisionAnalyzeTool tool(environment, llm_client, "vision-default");
+
+        const ToolResult result = tool.execute({
+            {"image_path", "images/large.png"}
+        });
+
+        check(
+            !result.success() &&
+                result.error()->code == ErrorCode::InvalidArguments &&
+                llm_client.requests.empty(),
+            "Images larger than 10 MiB should not be sent to the model"
+        );
+    }, passed, failed);
+
+    run_test("VisionAnalyzeTool maps LLM failures without leaking details", []()
+    {
+        FakeEnvironment environment;
+        const vector<byte> image =
+            ogk::llm::testing::test_support::make_png_bytes();
+        environment.add_binary_file("images/photo.png", image);
+        MockVisionLLMClient llm_client;
+        VisionAnalyzeTool tool(environment, llm_client, "vision-default");
+        const json arguments{{"image_path", "images/photo.png"}};
+
+        llm_client.failure =
+            MockVisionLLMClient::Failure::UnsupportedVision;
+        const ToolResult unsupported = tool.execute(arguments);
+        llm_client.failure = MockVisionLLMClient::Failure::Connection;
+        const ToolResult connection = tool.execute(arguments);
+        llm_client.failure = MockVisionLLMClient::Failure::Timeout;
+        const ToolResult timeout = tool.execute(arguments);
+        llm_client.failure = MockVisionLLMClient::Failure::InvalidResponse;
+        const ToolResult invalid_response = tool.execute(arguments);
+
+        check(
+            !unsupported.success() &&
+                unsupported.error()->code == ErrorCode::ResourceUnavailable &&
+                !connection.success() &&
+                connection.error()->code == ErrorCode::ResourceUnavailable &&
+                !timeout.success() &&
+                timeout.error()->code == ErrorCode::Timeout &&
+                !invalid_response.success() &&
+                invalid_response.error()->code == ErrorCode::ExecutionFailed &&
+                unsupported.error()->message.find("Private") == string::npos &&
+                connection.error()->message.find("Private") == string::npos &&
+                invalid_response.error()->message.find("Private") == string::npos,
+            "LLM failures should be classified without exposing raw exceptions"
+        );
+    }, passed, failed);
+
+    run_test("VisionAnalyzeTool rejects an empty model response", []()
+    {
+        FakeEnvironment environment;
+        MockVisionLLMClient llm_client;
+        environment.add_binary_file(
+            "images/photo.png",
+            ogk::llm::testing::test_support::make_png_bytes()
+        );
+        llm_client.response.message.content.clear();
+        VisionAnalyzeTool tool(environment, llm_client, "vision-default");
+
+        const ToolResult result = tool.execute({
+            {"image_path", "images/photo.png"}
+        });
+        check(
+            !result.success() &&
+                result.error()->code == ErrorCode::ExecutionFailed,
+            "A response without analysis text should fail explicitly"
         );
     }, passed, failed);
 

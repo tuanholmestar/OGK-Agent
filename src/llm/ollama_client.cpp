@@ -148,7 +148,7 @@ json serialize_request(
 {
     json body;
 
-    body["model"] = config.model;
+    body["model"] = request.model.value_or(config.model);
     body["stream"] = false;
 
     body["messages"] = json::array();

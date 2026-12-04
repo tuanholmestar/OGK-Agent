@@ -4,6 +4,8 @@
 #include <ogk/llm/message.hpp>
 #include <ogk/llm/tool_definition.hpp>
 
+#include <optional>
+#include <string>
 #include <vector>
 
 namespace ogk::llm {
@@ -14,6 +16,8 @@ struct ChatRequest {
     std::vector<ToolDefinition> tools;
 
     ChatOptions options;
+
+    std::optional<std::string> model;
 };
 
 } // namespace ogk::llm
