@@ -6,6 +6,7 @@
 #include <ogk/llm/llm_errors.hpp>
 #include <ogk/llm/ollama_client.hpp>
 #include <ogk/tools/calculator_tool.hpp>
+#include <ogk/tools/read_file_tool.hpp>
 #include <ogk/tools/tool.hpp>
 #include <ogk/tools/tool_error.hpp>
 #include <ogk/tools/json_schema_validator.hpp>
@@ -14,6 +15,7 @@
 #include <ogk/tools/tool_result.hpp>
 #include <ogk/tools/tool_errors.hpp>
 #include <ogk/tools/todo_list_tool.hpp>
+#include <ogk/tools/write_file_tool.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -2552,6 +2554,202 @@ int main()
                 before == after &&
                 after["items"].size() == 100,
             "Adding task 101 must fail without changing the list"
+        );
+    }, passed, failed);
+
+    run_test("ReadFileTool returns valid UTF-8 and empty text", []()
+    {
+        FakeEnvironment environment;
+        environment.add_text_file("hello.txt", "Xin chào");
+        environment.add_text_file("empty.txt", "");
+        ReadFileTool tool(environment);
+
+        const ToolResult text = tool.execute({{"path", "hello.txt"}});
+        const ToolResult empty = tool.execute({{"path", "empty.txt"}});
+        check(
+            tool.name() == "read_file" &&
+                text.success() &&
+                text.data() == json{{"content", "Xin chào"}} &&
+                empty.success() &&
+                empty.data() == json{{"content", ""}} &&
+                environment.call_counters().read_text == 2 &&
+                environment.call_counters().read_binary == 0,
+            "ReadFileTool should return complete text using read_text only"
+        );
+    }, passed, failed);
+
+    run_test("ReadFileTool maps missing files and rejects invalid UTF-8", []()
+    {
+        FakeEnvironment environment;
+        std::string invalid_content = "partial";
+        invalid_content.push_back(static_cast<char>(0xff));
+        environment.add_text_file("bad.txt", invalid_content);
+        ReadFileTool tool(environment);
+
+        const ToolResult missing = tool.execute({{"path", "missing.txt"}});
+        const ToolResult invalid = tool.execute({{"path", "bad.txt"}});
+        environment.set_read_text_error(
+            EnvironmentErrorKind::ExecutionFailed,
+            "injected read failure"
+        );
+        const ToolResult failed_read = tool.execute({{"path", "failed.txt"}});
+
+        check(
+            !missing.success() &&
+                missing.error()->code == ErrorCode::ResourceNotFound &&
+                missing.data().is_null() &&
+                !invalid.success() &&
+                invalid.error()->code == ErrorCode::ExecutionFailed &&
+                invalid.data().is_null() &&
+                !failed_read.success() &&
+                failed_read.error()->code == ErrorCode::ExecutionFailed &&
+                failed_read.data().is_null(),
+            "ReadFileTool should return errors without partial content"
+        );
+    }, passed, failed);
+
+    run_test("ReadFileTool validates path and maps Environment errors", []()
+    {
+        FakeEnvironment environment;
+        ReadFileTool tool(environment);
+        const ToolResult missing_path = tool.execute(json::object());
+        const ToolResult wrong_type = tool.execute({{"path", 1}});
+        const ToolResult extra_field = tool.execute({
+            {"path", "notes.txt"}, {"binary", true}
+        });
+
+        environment.set_read_text_error(
+            EnvironmentErrorKind::PermissionDenied,
+            "injected denied path"
+        );
+        const ToolResult denied = tool.execute({{"path", "../outside.txt"}});
+        check(
+            !missing_path.success() &&
+                missing_path.error()->code == ErrorCode::InvalidArguments &&
+                missing_path.error()->field_path == optional<string>("/path") &&
+                !wrong_type.success() &&
+                wrong_type.error()->code == ErrorCode::InvalidArguments &&
+                !extra_field.success() &&
+                extra_field.error()->code == ErrorCode::InvalidArguments &&
+                !denied.success() &&
+                denied.error()->code == ErrorCode::PermissionDenied &&
+                environment.call_counters().read_binary == 0,
+            "ReadFileTool should validate arguments and map denied paths"
+        );
+    }, passed, failed);
+
+    run_test("WriteFileTool creates UTF-8 and empty text files", []()
+    {
+        FakeEnvironment environment;
+        WriteFileTool tool(environment);
+        const ToolResult text = tool.execute({
+            {"path", "new.txt"}, {"content", "Xin chào"}
+        });
+        const ToolResult empty = tool.execute({
+            {"path", "empty.txt"}, {"content", ""}
+        });
+        check(
+            tool.name() == "write_file" &&
+                text.success() &&
+                text.data() == json{{"written", true}} &&
+                !text.data().contains("content") &&
+                environment.get_written_file("new.txt") == "Xin chào" &&
+                empty.success() &&
+                environment.get_written_file("empty.txt").empty() &&
+                environment.call_counters().write_text == 2,
+            "WriteFileTool should write text without returning file contents"
+        );
+    }, passed, failed);
+
+    run_test("WriteFileTool defaults to no overwrite and supports overwrite", []()
+    {
+        FakeEnvironment environment;
+        environment.add_text_file("existing.txt", "original");
+        WriteFileTool tool(environment);
+
+        const ToolResult rejected = tool.execute({
+            {"path", "existing.txt"}, {"content", "changed"}
+        });
+        const ToolResult overwritten = tool.execute({
+            {"path", "existing.txt"},
+            {"content", "replacement"},
+            {"overwrite", true}
+        });
+        check(
+            !rejected.success() &&
+                rejected.error()->code == ErrorCode::ExecutionFailed &&
+                environment.get_written_file("existing.txt") == "replacement" &&
+                overwritten.success() &&
+                overwritten.data() == json{{"written", true}},
+            "WriteFileTool must preserve existing files unless overwrite is true"
+        );
+    }, passed, failed);
+
+    run_test("WriteFileTool maps parent and permission errors", []()
+    {
+        FakeEnvironment environment;
+        WriteFileTool tool(environment);
+        environment.set_write_text_error(
+            EnvironmentErrorKind::NotFound,
+            "injected missing parent"
+        );
+        const ToolResult missing_parent = tool.execute({
+            {"path", "missing/parent.txt"}, {"content", "text"}
+        });
+        environment.clear_write_text_error();
+        environment.set_write_text_error(
+            EnvironmentErrorKind::PermissionDenied,
+            "injected denied path"
+        );
+        const ToolResult denied = tool.execute({
+            {"path", "../outside.txt"}, {"content", "text"}
+        });
+        check(
+            !missing_parent.success() &&
+                missing_parent.error()->code == ErrorCode::ExecutionFailed &&
+                !denied.success() &&
+                denied.error()->code == ErrorCode::PermissionDenied &&
+                environment.call_counters().write_text == 2,
+            "WriteFileTool should map Environment failures without filesystem access"
+        );
+        check_environment_error(
+            [&]() { (void)environment.get_written_file("missing/parent.txt"); },
+            EnvironmentErrorKind::NotFound,
+            "Failed write must not create a file"
+        );
+    }, passed, failed);
+
+    run_test("WriteFileTool validates required fields and UTF-8", []()
+    {
+        FakeEnvironment environment;
+        WriteFileTool tool(environment);
+        const ToolResult missing_path = tool.execute({{"content", "text"}});
+        const ToolResult missing_content = tool.execute({{"path", "file.txt"}});
+        std::string invalid_content(1, static_cast<char>(0xff));
+        const ToolResult invalid_utf8 = tool.execute({
+            {"path", "invalid.txt"}, {"content", invalid_content}
+        });
+        const ToolResult invalid_overwrite = tool.execute({
+            {"path", "file.txt"}, {"content", "text"}, {"overwrite", "yes"}
+        });
+        const ToolResult extra_field = tool.execute({
+            {"path", "file.txt"}, {"content", "text"}, {"unexpected", true}
+        });
+
+        check(
+            !missing_path.success() &&
+                missing_path.error()->field_path == optional<string>("/path") &&
+                !missing_content.success() &&
+                missing_content.error()->field_path ==
+                    optional<string>("/content") &&
+                !invalid_utf8.success() &&
+                invalid_utf8.error()->code == ErrorCode::InvalidArguments &&
+                invalid_utf8.error()->field_path ==
+                    optional<string>("/content") &&
+                !invalid_overwrite.success() &&
+                !extra_field.success() &&
+                environment.call_counters().write_text == 0,
+            "WriteFileTool should reject invalid input before calling Environment"
         );
     }, passed, failed);
 
