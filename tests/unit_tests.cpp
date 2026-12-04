@@ -9,6 +9,7 @@
 #include <ogk/llm/llm_errors.hpp>
 #include <ogk/llm/ollama_client.hpp>
 #include <ogk/tools/calculator_tool.hpp>
+#include <ogk/tools/clarify_tool.hpp>
 #include <ogk/tools/memory_tool.hpp>
 #include <ogk/tools/read_file_tool.hpp>
 #include <ogk/tools/tool.hpp>
