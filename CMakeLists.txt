@@ -41,6 +41,10 @@ add_library(ogk_agent
     src/infrastructure/sqlite_memory_store.cpp
     src/llm/llm_errors.cpp
     src/llm/ollama_client.cpp
+    src/skills/skill_front_matter_parser.cpp
+    src/skills/skill_injector.cpp
+    src/skills/skill_loader.cpp
+    src/skills/skill_selector.cpp
     src/tools/tool_error.cpp
     src/tools/calculator_tool.cpp
     src/tools/clarify_tool.cpp

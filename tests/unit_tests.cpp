@@ -4,10 +4,15 @@
 #include "support/mock_memory_store.hpp"
 #include "support/mock_http_client.hpp"
 #include "support/mock_vision_llm_client.hpp"
+#include "support/temporary_skill_directory.hpp"
 
 #include <ogk/infrastructure/http_client.hpp>
 #include <ogk/llm/llm_errors.hpp>
 #include <ogk/llm/ollama_client.hpp>
+#include <ogk/skills/skill_front_matter_parser.hpp>
+#include <ogk/skills/skill_injector.hpp>
+#include <ogk/skills/skill_loader.hpp>
+#include <ogk/skills/skill_selector.hpp>
 #include <ogk/tools/calculator_tool.hpp>
 #include <ogk/tools/clarify_tool.hpp>
 #include <ogk/tools/memory_tool.hpp>
@@ -31,20 +36,25 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 using namespace ogk::llm;
 using namespace ogk::infrastructure;
 using namespace ogk::env;
 using namespace ogk::env::testing;
 using namespace ogk::tools;
+using namespace ogk::skills;
+using ogk::testing::TemporarySkillDirectory;
 using ogk::infrastructure::testing::MockHttpClient;
 using ogk::infrastructure::testing::MockMemoryStore;
 using ogk::llm::testing::MockVisionLLMClient;
@@ -83,6 +93,43 @@ void check(bool condition, const string& message)
     {
         throw runtime_error(message);
     }
+}
+
+void expect_skill_parse_error(
+    string_view source,
+    const string& expected_message
+)
+{
+    bool caught_expected_error = false;
+    try {
+        static_cast<void>(SkillFrontMatterParser{}.parse(source));
+    }
+    catch (const SkillParseError& error) {
+        caught_expected_error =
+            string(error.what()).find(expected_message) != string::npos;
+    }
+    check(caught_expected_error, "Expected SkillParseError: " + expected_message);
+}
+
+Skill make_test_skill(
+    string name,
+    vector<string> keywords,
+    string content = {}
+)
+{
+    return {
+        std::move(name),
+        "test skill",
+        std::move(keywords),
+        std::move(content)
+    };
+}
+
+string make_skill_file(string_view name, string_view keyword = "test")
+{
+    return "---\nname: " + string(name) +
+        "\ndescription: test skill\nkeywords:\n  - " +
+        string(keyword) + "\n---\n# " + string(name) + "\n";
 }
 
 
@@ -5353,6 +5400,270 @@ int main()
                 result.error()->message.find("Private") == string::npos &&
                 interaction.requests.size() == 1,
             "Unexpected provider exceptions must not leak through the Registry"
+        );
+    }, passed, failed);
+
+    run_test("SkillFrontMatterParser preserves Markdown and UTF-8", []()
+    {
+        const string vietnamese = "T\xc3\xa0i li\xeau";
+        string source =
+            "---\r\n"
+            "name: example_skill\r\n"
+            "description: A focused test skill\r\n"
+            "keywords:\r\n"
+            "  - web search\r\n";
+        source += "  - " + vietnamese + "\r\n";
+        source += "---\r\n# Example\r\nKeep this Markdown unchanged: ";
+        source += vietnamese + "\r\n";
+
+        const Skill skill = SkillFrontMatterParser{}.parse(source);
+        check(
+            skill.name == "example_skill" &&
+                skill.description == "A focused test skill" &&
+                skill.keywords == vector<string>{"web search", vietnamese} &&
+                skill.content ==
+                    "# Example\r\nKeep this Markdown unchanged: " +
+                        vietnamese + "\r\n",
+            "Parser did not preserve Skill metadata or Markdown bytes"
+        );
+    }, passed, failed);
+
+    run_test("SkillFrontMatterParser rejects missing and malformed metadata", []()
+    {
+        expect_skill_parse_error(
+            "---\ndescription: description\nkeywords:\n  - item\n---\nbody",
+            "name"
+        );
+        expect_skill_parse_error(
+            "---\nname: example\nkeywords:\n  - item\n---\n",
+            "description"
+        );
+        expect_skill_parse_error(
+            "---\nname: example\ndescription: description\nextra: value\nkeywords:\n  - item\n---\n",
+            "unknown metadata field"
+        );
+        expect_skill_parse_error(
+            "---\nname: example\ndescription: description\n---\n",
+            "keywords"
+        );
+        expect_skill_parse_error(
+            "---\nname: example\ndescription: description\nkeywords: item\n---\n",
+            "keywords must use a list"
+        );
+        expect_skill_parse_error(
+            "---\nname: example\ndescription: description\nkeywords:\n  - item\n",
+            "closing --- delimiter"
+        );
+    }, passed, failed);
+
+    run_test("SkillLoader sorts files and continues after parse errors", []()
+    {
+        TemporarySkillDirectory directory;
+        directory.write("z-last.md", make_skill_file("last"));
+        directory.write(
+            "invalid.md",
+            "---\nname: invalid\ndescription: missing close\nkeywords:\n  - item\n"
+        );
+        directory.write("a-first.md", make_skill_file("first"));
+
+        const LoadReport report = SkillLoader(directory.path()).load();
+        check(
+            report.skills.size() == 2 &&
+                report.skills[0].name == "first" &&
+                report.skills[1].name == "last" &&
+                report.errors.size() == 1 &&
+                report.errors[0].path.filename() == "invalid.md" &&
+                report.errors[0].reason.find("closing") != string::npos &&
+                report.warnings.empty(),
+            "Loader did not preserve stable order or isolate a bad file"
+        );
+    }, passed, failed);
+
+    run_test("SkillLoader keeps the first duplicate name", []()
+    {
+        TemporarySkillDirectory directory;
+        directory.write("a-first.md", make_skill_file("duplicate", "first"));
+        directory.write("b-duplicate.md", make_skill_file("duplicate", "second"));
+
+        const LoadReport report = SkillLoader(directory.path()).load();
+        check(
+            report.skills.size() == 1 &&
+                report.skills[0].keywords == vector<string>{"first"} &&
+                report.errors.size() == 1 &&
+                report.errors[0].path.filename() == "b-duplicate.md" &&
+                report.errors[0].reason.find("Duplicate skill name") !=
+                    string::npos,
+            "Loader did not retain the first duplicate or report the later one"
+        );
+    }, passed, failed);
+
+    run_test("SkillLoader reports missing and empty directories", []()
+    {
+        TemporarySkillDirectory directory;
+        const filesystem::path missing_path = directory.path() / "missing";
+        const LoadReport missing_report = SkillLoader(missing_path).load();
+        const LoadReport empty_report = SkillLoader(directory.path()).load();
+
+        check(
+            missing_report.skills.empty() &&
+                missing_report.errors.size() == 1 &&
+                missing_report.errors[0].path == missing_path &&
+                !missing_report.errors[0].reason.empty() &&
+                empty_report.skills.empty() &&
+                empty_report.errors.empty() &&
+                empty_report.warnings.size() == 1 &&
+                empty_report.warnings[0].path == directory.path(),
+            "Loader did not report unavailable or empty skill directories"
+        );
+    }, passed, failed);
+
+    run_test("SkillSelector scores phrases and prevents same-skill overlap", []()
+    {
+        const vector<Skill> skills{
+            make_test_skill(
+                "phrase",
+                {"web search", "search", "web search"}
+            ),
+            make_test_skill("single", {"search"})
+        };
+        const vector<SkillMatch> matches =
+            SkillSelector{}.select("Please use WEB_search now", skills);
+        const vector<SkillMatch> none =
+            SkillSelector{}.select("unrelated task", skills);
+
+        check(
+            matches.size() == 2 &&
+                matches[0].skill.get().name == "phrase" &&
+                matches[0].score == 2 &&
+                matches[1].skill.get().name == "single" &&
+                matches[1].score == 1 &&
+                none.empty(),
+            "Selector scoring, overlap handling, or threshold is incorrect"
+        );
+    }, passed, failed);
+
+    run_test("SkillSelector handles delimiters, UTF-8, and name tie-breaks", []()
+    {
+        const string vietnamese = "T\xc3\xa0i li\xeau";
+        const vector<Skill> delimiter_skills{
+            make_test_skill("beta", {"file_management"}),
+            make_test_skill("alpha", {"file management", vietnamese})
+        };
+        const vector<SkillMatch> delimiter_matches =
+            SkillSelector{}.select(
+                "FILE/management and " + vietnamese,
+                delimiter_skills
+            );
+        const vector<Skill> accent_skills{
+            make_test_skill("vietnamese", {vietnamese})
+        };
+        const vector<SkillMatch> accent_mismatch =
+            SkillSelector{}.select(
+                "tai lieu",
+                accent_skills
+            );
+        const vector<Skill> tie_skills{
+            make_test_skill("zeta", {"debug"}),
+            make_test_skill("alpha", {"debug"})
+        };
+        const vector<SkillMatch> tie_matches = SkillSelector{}.select(
+            "debug",
+            tie_skills
+        );
+        const vector<Skill> hyphen_skills{
+            make_test_skill("file", {"file management"})
+        };
+        const vector<SkillMatch> hyphen_matches =
+            SkillSelector{}.select("FILE-management", hyphen_skills);
+
+        check(
+            delimiter_matches.size() == 2 &&
+                delimiter_matches[0].skill.get().name == "alpha" &&
+                delimiter_matches[0].score == 4 &&
+                delimiter_matches[1].score == 2 &&
+                accent_mismatch.empty() &&
+                tie_matches.size() == 2 &&
+                tie_matches[0].skill.get().name == "alpha" &&
+                hyphen_matches.size() == 1 &&
+                hyphen_matches[0].score == 2,
+            "Selector did not preserve UTF-8 or normalize the specified delimiters"
+        );
+    }, passed, failed);
+
+    run_test("SkillInjector orders matches and preserves complete content", []()
+    {
+        const Skill beta = make_test_skill("beta", {}, "Beta content");
+        const Skill alpha = make_test_skill("alpha", {}, "Alpha content");
+        const Skill highest = make_test_skill("highest", {}, "Highest content");
+        const vector<SkillMatch> matches{
+            {cref(beta), 4},
+            {cref(alpha), 4},
+            {cref(highest), 8}
+        };
+
+        const SkillInjectionResult result = SkillInjector{}.inject(matches);
+        check(
+            result.content ==
+                "Highest content\n\nAlpha content\n\nBeta content" &&
+                result.budget_excluded.empty(),
+            "Injector did not sort matches or preserve full Markdown"
+        );
+    }, passed, failed);
+
+    run_test("SkillInjector enforces the exact 16 KiB boundary", []()
+    {
+        const Skill exact = make_test_skill(
+            "exact",
+            {},
+            string(SkillInjector::default_budget_bytes, 'x')
+        );
+        const Skill oversized = make_test_skill(
+            "oversized",
+            {},
+            string(SkillInjector::default_budget_bytes + 1, 'y')
+        );
+
+        const SkillInjectionResult exact_result = SkillInjector{}.inject(
+            vector<SkillMatch>{{cref(exact), 1}}
+        );
+        const SkillInjectionResult oversized_result = SkillInjector{}.inject(
+            vector<SkillMatch>{{cref(oversized), 1}}
+        );
+        check(
+            exact_result.content == exact.content &&
+                exact_result.content.size() == 16 * 1024 &&
+                exact_result.budget_excluded.empty() &&
+                oversized_result.content.empty() &&
+                oversized_result.budget_excluded ==
+                    vector<string>{"oversized"},
+            "Injector exceeded, truncated, or misapplied its byte budget"
+        );
+    }, passed, failed);
+
+    run_test("SkillInjector excludes whole over-budget skills and continues", []()
+    {
+        const Skill oversized = make_test_skill(
+            "oversized",
+            {},
+            string(SkillInjector::default_budget_bytes + 1, 'X')
+        );
+        const Skill medium = make_test_skill("medium", {}, string(9000, 'M'));
+        const Skill too_much = make_test_skill("too_much", {}, string(8000, 'T'));
+        const Skill small = make_test_skill("small", {}, "S");
+        const vector<SkillMatch> matches{
+            {cref(small), 10},
+            {cref(too_much), 20},
+            {cref(medium), 30},
+            {cref(oversized), 40}
+        };
+
+        const SkillInjectionResult result = SkillInjector{}.inject(matches);
+        check(
+            result.content == medium.content + "\n\nS" &&
+                result.content.size() == 9003 &&
+                result.budget_excluded ==
+                    vector<string>{"oversized", "too_much"},
+            "Injector truncated content or failed to continue after exclusions"
         );
     }, passed, failed);
 
