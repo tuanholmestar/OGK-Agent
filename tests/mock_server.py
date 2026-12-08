@@ -71,6 +71,25 @@ class MockOllamaHandler(BaseHTTPRequestHandler):
                     "error": "Internal Server Error"
                 })
 
+            elif model == "mock-redirect":
+                self.send_response(302)
+                self.send_header("Location", "/api/chat")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            elif model == "mock-duplicate-headers":
+                response_body = b"duplicate headers"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("X-Duplicate", "first")
+                self.send_header("X-Duplicate", "second")
+                self.send_header(
+                    "Content-Length",
+                    str(len(response_body))
+                )
+                self.end_headers()
+                self.wfile.write(response_body)
+
             # Mode 3: Giả lập response JSON không hợp lệ.
             elif model == "mock-malformed-json":
                 self.send_raw(200, "{ invalid json")
@@ -107,15 +126,23 @@ class MockOllamaHandler(BaseHTTPRequestHandler):
                 "error": "Invalid JSON"
             })
 
-        except BrokenPipeError:
+        except (
+            BrokenPipeError,
+            ConnectionResetError,
+            ConnectionAbortedError
+        ):
             print("[Mock Server] Client disconnected.")
 
     def log_message(self, format, *args):
         print(f"[HTTP] {format % args}")
 
 
+def create_server(host=HOST, port=PORT):
+    return HTTPServer((host, port), MockOllamaHandler)
+
+
 def main():
-    server = HTTPServer((HOST, PORT), MockOllamaHandler)
+    server = create_server(HOST, PORT)
 
     print(f"[Mock Server] Running at http://{HOST}:{PORT}")
     print("[Mock Server] Waiting for requests...")
