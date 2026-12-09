@@ -59,6 +59,10 @@ add_library(ogk_agent
     src/tools/vision_analyze_tool.cpp
     src/tools/web_search_tool.cpp
     src/tools/write_file_tool.cpp
+    src/tools/loop_detector.cpp
+    src/agent/agent_config.cpp
+    src/agent/tool_mapping.cpp
+    src/agent/agent_loop.cpp
 )
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -106,6 +110,21 @@ if(BUILD_TESTING)
     add_test(
         NAME ogk_unit_tests
         COMMAND ogk_unit_tests
+    )
+
+    # AgentLoop Tests
+    add_executable(ogk_agent_loop_tests
+        tests/agent_loop_tests.cpp
+    )
+
+    target_link_libraries(ogk_agent_loop_tests
+        PRIVATE
+            ogk_agent
+    )
+
+    add_test(
+        NAME ogk_agent_loop_tests
+        COMMAND ogk_agent_loop_tests
     )
 
     # MemoryStore Tests

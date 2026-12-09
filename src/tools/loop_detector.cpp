@@ -1,0 +1,72 @@
+#include <ogk/tools/loop_detector.hpp>
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <sstream>
+
+namespace ogk::tools {
+
+namespace {
+
+std::string make_fingerprint(const ogk::llm::ToolCall& call) {
+    std::ostringstream oss;
+    oss << call.name << "|" << call.arguments.dump(-1, ' ', false, nlohmann::json::error_handler_t::strict);
+    return oss.str();
+}
+
+bool is_ping_pong_cycle(const std::vector<std::string>& sequence, std::size_t cycle_length) {
+    if (sequence.size() < 2 * cycle_length) {
+        return false;
+    }
+
+    for (std::size_t i = 0; i < cycle_length; ++i) {
+        if (sequence[sequence.size() - 2 * cycle_length + i] != sequence[sequence.size() - cycle_length + i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+LoopDetector::LoopDetector(const LoopDetectorConfig& config)
+    : config_(config) {}
+
+void LoopDetector::reset() {
+    generic_counts_.clear();
+    recent_sequence_.clear();
+}
+
+LoopSeverity LoopDetector::observe(const ogk::llm::ToolCall& call) {
+    const std::string fingerprint = make_fingerprint(call);
+
+    auto& record = generic_counts_[fingerprint];
+    record.count++;
+
+    if (record.count >= config_.generic_critical_threshold) {
+        return LoopSeverity::Critical;
+    }
+
+    if (record.count >= config_.generic_warning_threshold) {
+        if (record.last_warning_count < config_.generic_warning_threshold) {
+            record.last_warning_count = record.count;
+            return LoopSeverity::Warning;
+        }
+        return LoopSeverity::Warning;
+    }
+
+    recent_sequence_.push_back(fingerprint);
+
+    if (is_ping_pong_cycle(recent_sequence_, config_.ping_pong_critical_cycles)) {
+        return LoopSeverity::Critical;
+    }
+
+    if (is_ping_pong_cycle(recent_sequence_, config_.ping_pong_warning_cycles)) {
+        return LoopSeverity::Warning;
+    }
+
+    return LoopSeverity::None;
+}
+
+} // namespace ogk::tools
