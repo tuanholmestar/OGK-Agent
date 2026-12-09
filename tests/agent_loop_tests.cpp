@@ -191,7 +191,7 @@ struct TestDependencies {
 
     TestDependencies() 
         : tool_registry(ToolPolicy{})
-        , skill_loader("") // empty skills directory
+        : skill_loader(std::filesystem::path("/nonexistent/skills")) // non-existent path to avoid scanning current directory
         , loop_detector(ogk::tools::LoopDetectorConfig{}) {}
 };
 
