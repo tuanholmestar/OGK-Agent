@@ -2070,6 +2070,591 @@ int main()
         );
     }, passed, failed);
 
+    // P2-C01: Tool Message serialization uses tool_name and tool_call_id
+    run_test("Tool Message serialization uses tool_name", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        MockHttpClient* mock_view = mock.get();
+        mock->enqueue_response(make_test_ollama_response());
+        OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+        Message tool_message{
+            MessageRole::Tool,
+            {TextContent{"Tool result content"}},
+            {},
+            "calculator",
+            "call-001"
+        };
+        ChatRequest request{{tool_message}, {}, {}};
+        (void)client.chat(request);
+
+        const json serialized = json::parse(mock_view->request_history().front().body);
+        const json& msg = serialized["messages"][0];
+
+        check(
+            msg["role"] == "tool" &&
+            msg["tool_name"] == "calculator" &&
+            msg["tool_call_id"] == "call-001" &&
+            msg["content"] == "Tool result content" &&
+            !msg.contains("name"),
+            "Tool message should serialize tool_name and tool_call_id, not name"
+        );
+    }, passed, failed);
+
+    run_test("Tool Message serialization without optional fields", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        MockHttpClient* mock_view = mock.get();
+        mock->enqueue_response(make_test_ollama_response());
+        OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+        Message tool_message{
+            MessageRole::Tool,
+            {TextContent{"Tool result content"}},
+            {},
+            std::nullopt,
+            std::nullopt
+        };
+        ChatRequest request{{tool_message}, {}, {}};
+        (void)client.chat(request);
+
+        const json serialized = json::parse(mock_view->request_history().front().body);
+        const json& msg = serialized["messages"][0];
+
+        check(
+            msg["role"] == "tool" &&
+            msg["content"] == "Tool result content" &&
+            !msg.contains("tool_name") &&
+            !msg.contains("tool_call_id") &&
+            !msg.contains("name"),
+            "Tool message without optional fields should not include them"
+        );
+    }, passed, failed);
+
+    run_test("Other message roles unaffected by tool_name change", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        MockHttpClient* mock_view = mock.get();
+        mock->enqueue_response(make_test_ollama_response());
+        OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+        Message system_msg{
+            MessageRole::System,
+            {TextContent{"System prompt"}},
+            {},
+            std::nullopt,
+            std::nullopt
+        };
+        Message user_msg{
+            MessageRole::User,
+            {TextContent{"User message"}},
+            {},
+            std::nullopt,
+            std::nullopt
+        };
+        Message assistant_msg{
+            MessageRole::Assistant,
+            {TextContent{"Assistant response"}},
+            {},
+            std::nullopt,
+            std::nullopt
+        };
+        ChatRequest request{{system_msg, user_msg, assistant_msg}, {}, {}};
+        (void)client.chat(request);
+
+        const json serialized = json::parse(mock_view->request_history().front().body);
+        check(
+            serialized["messages"][0]["role"] == "system" &&
+            serialized["messages"][0]["content"] == "System prompt" &&
+            !serialized["messages"][0].contains("tool_name") &&
+            serialized["messages"][1]["role"] == "user" &&
+            serialized["messages"][1]["content"] == "User message" &&
+            !serialized["messages"][1].contains("tool_name") &&
+            serialized["messages"][2]["role"] == "assistant" &&
+            serialized["messages"][2]["content"] == "Assistant response" &&
+            !serialized["messages"][2].contains("tool_name"),
+            "System, User, Assistant messages should not have tool_name"
+        );
+    }, passed, failed);
+
+    // P2-C02: Tool Call arguments as JSON object or JSON string
+    run_test("Parse tool call arguments as JSON object", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        json response_body;
+        response_body["message"]["role"] = "assistant";
+        response_body["message"]["content"] = "";
+        response_body["message"]["tool_calls"] = json::array({
+            {
+                {"function", {
+                    {"name", "calculator"},
+                    {"arguments", {{"expression", "1 + 1"}}}
+                }}
+            }
+        });
+        response_body["done_reason"] = "stop";
+        mock->enqueue_response({200, {}, response_body.dump()});
+        OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+        ChatRequest request = make_test_chat_request();
+        const ChatResponse response = client.chat(request);
+
+        check(
+            response.message.tool_calls.size() == 1 &&
+            response.message.tool_calls[0].name == "calculator" &&
+            response.message.tool_calls[0].arguments.is_object() &&
+            response.message.tool_calls[0].arguments["expression"] == "1 + 1",
+            "JSON object arguments should be parsed directly"
+        );
+    }, passed, failed);
+
+    run_test("Parse tool call arguments as JSON string", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        json response_body;
+        response_body["message"]["role"] = "assistant";
+        response_body["message"]["content"] = "";
+        response_body["message"]["tool_calls"] = json::array({
+            {
+                {"function", {
+                    {"name", "calculator"},
+                    {"arguments", "{\"expression\":\"1 + 1\"}"}
+                }}
+            }
+        });
+        response_body["done_reason"] = "stop";
+        mock->enqueue_response({200, {}, response_body.dump()});
+        OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+        ChatRequest request = make_test_chat_request();
+        const ChatResponse response = client.chat(request);
+
+        check(
+            response.message.tool_calls.size() == 1 &&
+            response.message.tool_calls[0].name == "calculator" &&
+            response.message.tool_calls[0].arguments.is_object() &&
+            response.message.tool_calls[0].arguments["expression"] == "1 + 1",
+            "JSON string arguments should be parsed to object"
+        );
+    }, passed, failed);
+
+    run_test("Reject malformed JSON string in tool call arguments", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        json response_body;
+        response_body["message"]["role"] = "assistant";
+        response_body["message"]["content"] = "";
+        response_body["message"]["tool_calls"] = json::array({
+            {
+                {"function", {
+                    {"name", "calculator"},
+                    {"arguments", "{invalid json"}
+                }}
+            }
+        });
+        response_body["done_reason"] = "stop";
+        mock->enqueue_response({200, {}, response_body.dump()});
+        OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+        ChatRequest request = make_test_chat_request();
+        bool caught = false;
+        try {
+            (void)client.chat(request);
+        }
+        catch (const ResponseParseError&) {
+            caught = true;
+        }
+        check(caught, "Malformed JSON string should throw ResponseParseError");
+    }, passed, failed);
+
+    run_test("Reject JSON string containing array in tool call arguments", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        json response_body;
+        response_body["message"]["role"] = "assistant";
+        response_body["message"]["content"] = "";
+        response_body["message"]["tool_calls"] = json::array({
+            {
+                {"function", {
+                    {"name", "calculator"},
+                    {"arguments", "[1, 2, 3]"}
+                }}
+            }
+        });
+        response_body["done_reason"] = "stop";
+        mock->enqueue_response({200, {}, response_body.dump()});
+        OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+        ChatRequest request = make_test_chat_request();
+        bool caught = false;
+        try {
+            (void)client.chat(request);
+        }
+        catch (const ResponseParseError&) {
+            caught = true;
+        }
+        check(caught, "JSON string containing array should throw ResponseParseError");
+    }, passed, failed);
+
+    run_test("Reject JSON string containing number in tool call arguments", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        json response_body;
+        response_body["message"]["role"] = "assistant";
+        response_body["message"]["content"] = "";
+        response_body["message"]["tool_calls"] = json::array({
+            {
+                {"function", {
+                    {"name", "calculator"},
+                    {"arguments", "42"}
+                }}
+            }
+        });
+        response_body["done_reason"] = "stop";
+        mock->enqueue_response({200, {}, response_body.dump()});
+        OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+        ChatRequest request = make_test_chat_request();
+        bool caught = false;
+        try {
+            (void)client.chat(request);
+        }
+        catch (const ResponseParseError&) {
+            caught = true;
+        }
+        check(caught, "JSON string containing number should throw ResponseParseError");
+    }, passed, failed);
+
+    run_test("Reject JSON string containing boolean in tool call arguments", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        json response_body;
+        response_body["message"]["role"] = "assistant";
+        response_body["message"]["content"] = "";
+        response_body["message"]["tool_calls"] = json::array({
+            {
+                {"function", {
+                    {"name", "calculator"},
+                    {"arguments", "true"}
+                }}
+            }
+        });
+        response_body["done_reason"] = "stop";
+        mock->enqueue_response({200, {}, response_body.dump()});
+        OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+        ChatRequest request = make_test_chat_request();
+        bool caught = false;
+        try {
+            (void)client.chat(request);
+        }
+        catch (const ResponseParseError&) {
+            caught = true;
+        }
+        check(caught, "JSON string containing boolean should throw ResponseParseError");
+    }, passed, failed);
+
+    run_test("Reject JSON string containing null in tool call arguments", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        json response_body;
+        response_body["message"]["role"] = "assistant";
+        response_body["message"]["content"] = "";
+        response_body["message"]["tool_calls"] = json::array({
+            {
+                {"function", {
+                    {"name", "calculator"},
+                    {"arguments", "null"}
+                }}
+            }
+        });
+        response_body["done_reason"] = "stop";
+        mock->enqueue_response({200, {}, response_body.dump()});
+        OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+        ChatRequest request = make_test_chat_request();
+        bool caught = false;
+        try {
+            (void)client.chat(request);
+        }
+        catch (const ResponseParseError&) {
+            caught = true;
+        }
+        check(caught, "JSON string containing null should throw ResponseParseError");
+    }, passed, failed);
+
+    run_test("Reject unsupported arguments type in tool call", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        json response_body;
+        response_body["message"]["role"] = "assistant";
+        response_body["message"]["content"] = "";
+        response_body["message"]["tool_calls"] = json::array({
+            {
+                {"function", {
+                    {"name", "calculator"},
+                    {"arguments", 123}
+                }}
+            }
+        });
+        response_body["done_reason"] = "stop";
+        mock->enqueue_response({200, {}, response_body.dump()});
+        OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+        ChatRequest request = make_test_chat_request();
+        bool caught = false;
+        try {
+            (void)client.chat(request);
+        }
+        catch (const ResponseParseError&) {
+            caught = true;
+        }
+        check(caught, "Unsupported arguments type should throw ResponseParseError");
+    }, passed, failed);
+
+    run_test("Reject missing arguments in tool call", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        json response_body;
+        response_body["message"]["role"] = "assistant";
+        response_body["message"]["content"] = "";
+        response_body["message"]["tool_calls"] = json::array({
+            {
+                {"function", {
+                    {"name", "calculator"}
+                }}
+            }
+        });
+        response_body["done_reason"] = "stop";
+        mock->enqueue_response({200, {}, response_body.dump()});
+        OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+        ChatRequest request = make_test_chat_request();
+        bool caught = false;
+        try {
+            (void)client.chat(request);
+        }
+        catch (const ResponseParseError&) {
+            caught = true;
+        }
+        check(caught, "Missing arguments should throw ResponseParseError");
+    }, passed, failed);
+
+    // P2-C03: Preserve ToolCall ID
+    run_test("Parse and preserve ToolCall ID from response", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        json response_body;
+        response_body["message"]["role"] = "assistant";
+        response_body["message"]["content"] = "";
+        response_body["message"]["tool_calls"] = json::array({
+            {
+                {"id", "call-123"},
+                {"function", {
+                    {"name", "calculator"},
+                    {"arguments", {{"expression", "1 + 1"}}}
+                }}
+            }
+        });
+        response_body["done_reason"] = "stop";
+        mock->enqueue_response({200, {}, response_body.dump()});
+        OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+        ChatRequest request = make_test_chat_request();
+        const ChatResponse response = client.chat(request);
+
+        check(
+            response.message.tool_calls.size() == 1 &&
+            response.message.tool_calls[0].id.has_value() &&
+            *response.message.tool_calls[0].id == "call-123",
+            "ToolCall ID should be preserved from response"
+        );
+    }, passed, failed);
+
+    run_test("Parse ToolCall without ID in response", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        json response_body;
+        response_body["message"]["role"] = "assistant";
+        response_body["message"]["content"] = "";
+        response_body["message"]["tool_calls"] = json::array({
+            {
+                {"function", {
+                    {"name", "calculator"},
+                    {"arguments", {{"expression", "1 + 1"}}}
+                }}
+            }
+        });
+        response_body["done_reason"] = "stop";
+        mock->enqueue_response({200, {}, response_body.dump()});
+        OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+        ChatRequest request = make_test_chat_request();
+        const ChatResponse response = client.chat(request);
+
+        check(
+            response.message.tool_calls.size() == 1 &&
+            !response.message.tool_calls[0].id.has_value(),
+            "ToolCall without ID should have nullopt id"
+        );
+    }, passed, failed);
+
+    run_test("Reject non-string ToolCall ID in response", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        json response_body;
+        response_body["message"]["role"] = "assistant";
+        response_body["message"]["content"] = "";
+        response_body["message"]["tool_calls"] = json::array({
+            {
+                {"id", 123},
+                {"function", {
+                    {"name", "calculator"},
+                    {"arguments", {{"expression", "1 + 1"}}}
+                }}
+            }
+        });
+        response_body["done_reason"] = "stop";
+        mock->enqueue_response({200, {}, response_body.dump()});
+        OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+        ChatRequest request = make_test_chat_request();
+        bool caught = false;
+        try {
+            (void)client.chat(request);
+        }
+        catch (const ResponseParseError&) {
+            caught = true;
+        }
+        check(caught, "Non-string ToolCall ID should throw ResponseParseError");
+    }, passed, failed);
+
+    run_test("Serialize Assistant ToolCall with ID", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        MockHttpClient* mock_view = mock.get();
+        mock->enqueue_response(make_test_ollama_response());
+        OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+        Message assistant_message{
+            MessageRole::Assistant,
+            {},
+            {
+                ToolCall{
+                    "call-456",
+                    "calculator",
+                    json{{"expression", "2 * 3"}}
+                }
+            },
+            std::nullopt,
+            std::nullopt
+        };
+        ChatRequest request{{assistant_message}, {}, {}};
+        (void)client.chat(request);
+
+        const json serialized = json::parse(mock_view->request_history().front().body);
+        const json& tool_call = serialized["messages"][0]["tool_calls"][0];
+
+        check(
+            tool_call["id"] == "call-456" &&
+            tool_call["function"]["name"] == "calculator" &&
+            tool_call["function"]["arguments"]["expression"] == "2 * 3",
+            "Assistant ToolCall with ID should serialize id field"
+        );
+    }, passed, failed);
+
+    run_test("Serialize Assistant ToolCall without ID", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        MockHttpClient* mock_view = mock.get();
+        mock->enqueue_response(make_test_ollama_response());
+        OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+        Message assistant_message{
+            MessageRole::Assistant,
+            {},
+            {
+                ToolCall{
+                    std::nullopt,
+                    "calculator",
+                    json{{"expression", "2 * 3"}}
+                }
+            },
+            std::nullopt,
+            std::nullopt
+        };
+        ChatRequest request{{assistant_message}, {}, {}};
+        (void)client.chat(request);
+
+        const json serialized = json::parse(mock_view->request_history().front().body);
+        const json& tool_call = serialized["messages"][0]["tool_calls"][0];
+
+        check(
+            !tool_call.contains("id") &&
+            tool_call["function"]["name"] == "calculator" &&
+            tool_call["function"]["arguments"]["expression"] == "2 * 3",
+            "Assistant ToolCall without ID should not serialize id field"
+        );
+    }, passed, failed);
+
+    run_test("Tool Message preserves tool_call_id", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        MockHttpClient* mock_view = mock.get();
+        mock->enqueue_response(make_test_ollama_response());
+        OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+        Message tool_message{
+            MessageRole::Tool,
+            {TextContent{"Result: 6"}},
+            {},
+            "calculator",
+            "call-456"
+        };
+        ChatRequest request{{tool_message}, {}, {}};
+        (void)client.chat(request);
+
+        const json serialized = json::parse(mock_view->request_history().front().body);
+        const json& msg = serialized["messages"][0];
+
+        check(
+            msg["role"] == "tool" &&
+            msg["tool_name"] == "calculator" &&
+            msg["tool_call_id"] == "call-456" &&
+            msg["content"] == "Result: 6",
+            "Tool Message should preserve tool_call_id"
+        );
+    }, passed, failed);
+
+    run_test("Tool Message without tool_call_id", []()
+    {
+        auto mock = make_unique<MockHttpClient>();
+        MockHttpClient* mock_view = mock.get();
+        mock->enqueue_response(make_test_ollama_response());
+        OllamaClient client(make_test_ollama_config(), std::move(mock));
+
+        Message tool_message{
+            MessageRole::Tool,
+            {TextContent{"Result: 6"}},
+            {},
+            "calculator",
+            std::nullopt
+        };
+        ChatRequest request{{tool_message}, {}, {}};
+        (void)client.chat(request);
+
+        const json serialized = json::parse(mock_view->request_history().front().body);
+        const json& msg = serialized["messages"][0];
+
+        check(
+            msg["role"] == "tool" &&
+            msg["tool_name"] == "calculator" &&
+            !msg.contains("tool_call_id") &&
+            msg["content"] == "Result: 6",
+            "Tool Message without tool_call_id should not include it"
+        );
+    }, passed, failed);
+
     run_test("OllamaClient rejects timeout values outside CURL range", []()
     {
         const auto long_max =

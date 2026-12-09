@@ -116,8 +116,13 @@ json serialize_message(const Message& message)
         result["images"] = std::move(images);
     }
 
-    if (message.role == MessageRole::Tool && message.tool_name) {
-        result["name"] = *message.tool_name;
+    if (message.role == MessageRole::Tool) {
+        if (message.tool_name) {
+            result["tool_name"] = *message.tool_name;
+        }
+        if (message.tool_call_id) {
+            result["tool_call_id"] = *message.tool_call_id;
+        }
     }
 
     if (message.role == MessageRole::Assistant &&
@@ -126,13 +131,17 @@ json serialize_message(const Message& message)
         json calls = json::array();
 
         for (const auto& tool_call : message.tool_calls) {
-            calls.push_back({
+            json call_obj = {
                 {"type", "function"},
                 {"function", {
                     {"name", tool_call.name},
                     {"arguments", tool_call.arguments}
                 }}
-            });
+            };
+            if (tool_call.id) {
+                call_obj["id"] = *tool_call.id;
+            }
+            calls.push_back(std::move(call_obj));
         }
 
         result["tool_calls"] = std::move(calls);
@@ -286,18 +295,43 @@ ChatResponse parse_response(const json& body)
                 throw ResponseParseError("Missing tool call name");
             }
 
-            if (!function.contains("arguments") ||
-                !function["arguments"].is_object()) {
+            if (!function.contains("arguments")) {
+                throw ResponseParseError("Missing tool call arguments");
+            }
 
-                throw ResponseParseError(
-                    "Missing or invalid tool call arguments"
-                );
+            const auto& raw_arguments = function["arguments"];
+
+            nlohmann::json arguments;
+            if (raw_arguments.is_object()) {
+                arguments = raw_arguments;
+            }
+            else if (raw_arguments.is_string()) {
+                try {
+                    arguments = nlohmann::json::parse(raw_arguments.get<std::string>());
+                }
+                catch (const nlohmann::json::parse_error&) {
+                    throw ResponseParseError("Invalid tool call arguments JSON string");
+                }
+                if (!arguments.is_object()) {
+                    throw ResponseParseError("Tool call arguments string must contain a JSON object");
+                }
+            }
+            else {
+                throw ResponseParseError("Missing or invalid tool call arguments");
+            }
+
+            std::optional<std::string> tool_call_id = std::nullopt;
+            if (call.contains("id") && call["id"].is_string()) {
+                tool_call_id = call["id"].get<std::string>();
+            }
+            else if (call.contains("id") && !call["id"].is_string()) {
+                throw ResponseParseError("Tool call id must be a string");
             }
 
             message.tool_calls.push_back({
-                std::nullopt,
+                tool_call_id,
                 function["name"].get<std::string>(),
-                function["arguments"]
+                std::move(arguments)
             });
         }
     }

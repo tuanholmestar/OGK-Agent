@@ -100,6 +100,55 @@ The GitHub Actions workflow builds the project and runs CTest on Ubuntu
   implementation uses a timing-based distinction; this should not be
   interpreted as exhaustive proof of every connection-timeout scenario.
 
+## 5.1. Phase 2 Corrective Changes (P2-C01, P2-C02, P2-C03)
+
+Three corrective changes were applied after the initial Phase 2 implementation:
+
+### P2-C01 – Fix Tool Message serialization
+
+**Problem:** Tool messages were serialized with the key `name` instead of `tool_name`.
+
+**Fix:** Modified `serialize_message()` in `src/llm/ollama_client.cpp`:
+- Tool messages now serialize `tool_name` (from `Message.tool_name`) instead of `name`.
+- Tool messages now serialize `tool_call_id` (from `Message.tool_call_id`) when present.
+- Fields without values are not serialized.
+- System, User, and Assistant message serialization unchanged.
+
+**Example output:**
+```json
+{
+  "role": "tool",
+  "tool_name": "calculator",
+  "tool_call_id": "call-001",
+  "content": "..."
+}
+```
+
+### P2-C02 – Accept Tool Call arguments as JSON object or JSON string
+
+**Problem:** Parser only accepted `arguments` as JSON object. Some LLM backends return arguments as a JSON string containing an object.
+
+**Fix:** Modified `parse_response()` in `src/llm/ollama_client.cpp`:
+- If `arguments` is a JSON object: use directly.
+- If `arguments` is a string: parse the string as JSON.
+- Parsed result must be a JSON object; otherwise `ResponseParseError` is thrown.
+- Malformed JSON strings, arrays, numbers, booleans, null, and other non-object types are rejected with `ResponseParseError`.
+
+### P2-C03 – Preserve ToolCall ID
+
+**Problem:** Parser always set `ToolCall.id = nullopt`. Serializer never included `id` field.
+
+**Fix:** Modified both `parse_response()` and `serialize_message()` in `src/llm/ollama_client.cpp`:
+- **Parse:** If response contains `id` as string, store in `ToolCall.id`. If `id` is present but not a string, throw `ResponseParseError`. If absent, keep `nullopt`.
+- **Serialize Assistant ToolCall:** Include `id` field when `ToolCall.id` has value; omit when `nullopt`.
+- **Serialize Tool Message:** Include `tool_call_id` field when `Message.tool_call_id` has value; omit when `nullopt`. No auto-generation of IDs.
+
+**Regression tests added:** 19 new unit tests covering all three corrective changes:
+- P2-C01: 3 tests (tool_name serialization, optional fields, other roles unaffected)
+- P2-C02: 9 tests (object arguments, string arguments, malformed JSON, array/number/boolean/null rejection, unsupported type rejection, missing arguments rejection)
+- P2-C03: 7 tests (parse with ID, parse without ID, reject non-string ID, serialize with/without ID, Tool Message with/without tool_call_id)
+
+
 ## 6. Architecture constraints for the next phase
 
 The next phase is Phase 3 - Tool System & Skill System.
