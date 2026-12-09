@@ -83,6 +83,7 @@ struct RegistryTestToolState {
     int execute_calls = 0;
     bool throw_on_execute = false;
     ToolResult result = ToolResult::make_success({{"result", "ok"}});
+    std::vector<std::string>* execution_log = nullptr;
 };
 
 class RegistryTestTool final : public Tool {
@@ -104,6 +105,9 @@ public:
 
     ToolResult execute(const json&) override {
         ++state_->execute_calls;
+        if (state_->execution_log) {
+            state_->execution_log->push_back(name_);
+        }
         if (state_->throw_on_execute) {
             throw std::runtime_error("Tool execution failed");
         }
@@ -115,6 +119,15 @@ private:
     json parameters_;
     std::shared_ptr<RegistryTestToolState> state_;
 };
+
+json make_calculator_schema() {
+    return {
+        {"type", "object"},
+        {"properties", {{"expression", {{"type", "string"}}}}},
+        {"required", json::array({"expression"})},
+        {"additionalProperties", false}
+    };
+}
 
 json make_tool_schema() {
     return {
@@ -256,7 +269,7 @@ int main() {
         deps.llm_client.enqueue_response(make_direct_response("The answer is 2"));
 
         auto state = std::make_shared<RegistryTestToolState>();
-        register_test_tool(deps.tool_registry, "calculator", state);
+        register_test_tool(deps.tool_registry, "calculator", state, make_calculator_schema());
 
         AgentLoop agent(make_deps(deps));
 
@@ -274,8 +287,8 @@ int main() {
         TestDependencies deps;
         deps.llm_client.enqueue_response(ChatResponse{
             Message{MessageRole::Assistant, {}, {
-                ToolCall{std::nullopt, "tool_a", {{"arg", "1"}}},
-                ToolCall{std::nullopt, "tool_b", {{"arg", "2"}}}
+                ToolCall{std::nullopt, "tool_a", {{"value", 1}}},
+                ToolCall{std::nullopt, "tool_b", {{"value", 2}}}
             }, std::nullopt, std::nullopt},
             "stop",
             Usage{20, 10}
@@ -354,7 +367,7 @@ int main() {
 
     run_test("AL-07: Unknown Tool returns serialized error", [&]() {
         TestDependencies deps;
-        deps.llm_client.enqueue_response(make_tool_call_response("unknown_tool", {}));
+        deps.llm_client.enqueue_response(make_tool_call_response("unknown_tool", {{"value", 1}}));
         deps.llm_client.enqueue_response(make_direct_response("Done"));
 
         auto state = std::make_shared<RegistryTestToolState>();
@@ -371,7 +384,7 @@ int main() {
 
     run_test("AL-08: Policy-blocked Tool returns serialized error", [&]() {
         TestDependencies deps;
-        deps.llm_client.enqueue_response(make_tool_call_response("blocked_tool", {}));
+        deps.llm_client.enqueue_response(make_tool_call_response("blocked_tool", {{"value", 1}}));
         deps.llm_client.enqueue_response(make_direct_response("Done"));
 
         auto state = std::make_shared<RegistryTestToolState>();
@@ -392,18 +405,23 @@ int main() {
         TestDependencies deps;
         deps.llm_client.enqueue_response(ChatResponse{
             Message{MessageRole::Assistant, {}, {
-                ToolCall{std::nullopt, "third", {{"order", 3}}},
-                ToolCall{std::nullopt, "first", {{"order", 1}}},
-                ToolCall{std::nullopt, "second", {{"order", 2}}}
+                ToolCall{std::nullopt, "third", {{"value", 3}}},
+                ToolCall{std::nullopt, "first", {{"value", 1}}},
+                ToolCall{std::nullopt, "second", {{"value", 2}}}
             }, std::nullopt, std::nullopt},
             "stop",
             Usage{20, 10}
         });
         deps.llm_client.enqueue_response(make_direct_response("Done"));
 
+        std::vector<std::string> execution_log;
+
         auto state1 = std::make_shared<RegistryTestToolState>();
         auto state2 = std::make_shared<RegistryTestToolState>();
         auto state3 = std::make_shared<RegistryTestToolState>();
+        state1->execution_log = &execution_log;
+        state2->execution_log = &execution_log;
+        state3->execution_log = &execution_log;
         register_test_tool(deps.tool_registry, "first", state1);
         register_test_tool(deps.tool_registry, "second", state2);
         register_test_tool(deps.tool_registry, "third", state3);
@@ -413,9 +431,10 @@ int main() {
         AgentRunRequest request{"Test"};
         AgentRunResult result = agent.run(request);
 
-        check(state3->execute_calls == 1, "third should execute first");
-        check(state1->execute_calls == 1, "first should execute second");
-        check(state2->execute_calls == 1, "second should execute third");
+        check(execution_log.size() == 3, "Should have 3 execution log entries");
+        check(execution_log[0] == "third", "First executed should be third");
+        check(execution_log[1] == "first", "Second executed should be first");
+        check(execution_log[2] == "second", "Third executed should be second");
     }, passed, failed);
 
     run_test("Skill injection works correctly", [&]() {
@@ -517,14 +536,26 @@ int main() {
 
     run_test("execute_tool_call exception maps to ToolExecutionError", [&]() {
         TestDependencies deps;
-        deps.llm_client.enqueue_response(make_tool_call_response("failing_tool", {}));
+        deps.llm_client.enqueue_response(make_tool_call_response("failing_tool", {{"value", 1}}));
         deps.llm_client.enqueue_response(make_direct_response("Done"));
 
         auto state = std::make_shared<RegistryTestToolState>();
-        state->throw_on_execute = true;
         register_test_tool(deps.tool_registry, "failing_tool", state);
 
-        AgentLoop agent(make_deps(deps));
+        class FailingExecuteAgentLoop final : public AgentLoop {
+        public:
+            using AgentLoop::AgentLoop;
+
+        protected:
+            ogk::tools::ToolResult execute_tool_call(
+                const ogk::llm::ToolCall& tool_call,
+                RunContext& context
+            ) override {
+                throw std::runtime_error("Simulated execute_tool_call failure");
+            }
+        };
+
+        FailingExecuteAgentLoop agent(make_deps(deps));
 
         AgentRunRequest request{"Test"};
         AgentRunResult result = agent.run(request);
@@ -557,7 +588,7 @@ int main() {
 
     run_test("Observer receives events in correct order", [&]() {
         TestDependencies deps;
-        deps.llm_client.enqueue_response(make_tool_call_response("test_tool", {}));
+        deps.llm_client.enqueue_response(make_tool_call_response("test_tool", {{"value", 1}}));
         deps.llm_client.enqueue_response(make_direct_response("Done"));
 
         auto state = std::make_shared<RegistryTestToolState>();
@@ -584,7 +615,7 @@ int main() {
 
     run_test("MaxStepsReached terminates without executing tool calls", [&]() {
         TestDependencies deps;
-        deps.llm_client.enqueue_response(make_tool_call_response("test_tool", {}));
+        deps.llm_client.enqueue_response(make_tool_call_response("test_tool", {{"value", 1}}));
         deps.llm_client.enqueue_response(make_direct_response("Should not reach here"));
 
         auto state = std::make_shared<RegistryTestToolState>();
@@ -625,8 +656,8 @@ int main() {
         TestDependencies deps;
         deps.llm_client.enqueue_response(ChatResponse{
             Message{MessageRole::Assistant, {}, {
-                ToolCall{std::nullopt, "tool_a", {}},
-                ToolCall{std::nullopt, "tool_b", {}}
+                ToolCall{std::nullopt, "tool_a", {{"value", 1}}},
+                ToolCall{std::nullopt, "tool_b", {{"value", 2}}}
             }, std::nullopt, std::nullopt},
             "stop",
             Usage{10, 5}
@@ -656,8 +687,8 @@ int main() {
         TestDependencies deps;
         deps.llm_client.enqueue_response(ChatResponse{
             Message{MessageRole::Assistant, {}, {
-                ToolCall{std::nullopt, "repeated_tool", {}},
-                ToolCall{std::nullopt, "repeated_tool", {}}
+                ToolCall{std::nullopt, "repeated_tool", {{"value", 1}}},
+                ToolCall{std::nullopt, "repeated_tool", {{"value", 2}}}
             }, std::nullopt, std::nullopt},
             "stop",
             Usage{10, 5}
