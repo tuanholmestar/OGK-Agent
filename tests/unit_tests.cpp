@@ -9,6 +9,7 @@
 #include <ogk/infrastructure/http_client.hpp>
 #include <ogk/llm/llm_errors.hpp>
 #include <ogk/llm/ollama_client.hpp>
+#include <ogk/agent/conversation_history.hpp>
 #include <ogk/skills/skill_front_matter_parser.hpp>
 #include <ogk/skills/skill_injector.hpp>
 #include <ogk/skills/skill_loader.hpp>
@@ -2652,6 +2653,167 @@ int main()
             !msg.contains("tool_call_id") &&
             msg["content"] == "Result: 6",
             "Tool Message without tool_call_id should not include it"
+        );
+    }, passed, failed);
+
+    // WP4.2: Conversation History tests
+    run_test("WP4.2 make_system_message creates correct Message", []()
+    {
+        auto msg = ogk::agent::make_system_message("System prompt");
+        check(
+            msg.role == ogk::llm::MessageRole::System &&
+            msg.content.size() == 1 &&
+            std::holds_alternative<ogk::llm::TextContent>(msg.content[0]) &&
+            std::get<ogk::llm::TextContent>(msg.content[0]).text == "System prompt" &&
+            msg.tool_calls.empty() &&
+            !msg.tool_name.has_value() &&
+            !msg.tool_call_id.has_value(),
+            "System message should have correct role, text content, and no optional fields"
+        );
+    }, passed, failed);
+
+    run_test("WP4.2 make_user_message text creates correct Message", []()
+    {
+        auto msg = ogk::agent::make_user_message("User query");
+        check(
+            msg.role == ogk::llm::MessageRole::User &&
+            msg.content.size() == 1 &&
+            std::holds_alternative<ogk::llm::TextContent>(msg.content[0]) &&
+            std::get<ogk::llm::TextContent>(msg.content[0]).text == "User query" &&
+            msg.tool_calls.empty() &&
+            !msg.tool_name.has_value() &&
+            !msg.tool_call_id.has_value(),
+            "User message should have correct role, text content, and no optional fields"
+        );
+    }, passed, failed);
+
+    run_test("WP4.2 make_user_message text and image creates correct Message", []()
+    {
+        auto msg = ogk::agent::make_user_message("Analyze this", "base64imagedata");
+        check(
+            msg.role == ogk::llm::MessageRole::User &&
+            msg.content.size() == 2 &&
+            std::holds_alternative<ogk::llm::TextContent>(msg.content[0]) &&
+            std::get<ogk::llm::TextContent>(msg.content[0]).text == "Analyze this" &&
+            std::holds_alternative<ogk::llm::ImageContent>(msg.content[1]) &&
+            std::get<ogk::llm::ImageContent>(msg.content[1]).base64_data == "base64imagedata" &&
+            msg.tool_calls.empty() &&
+            !msg.tool_name.has_value() &&
+            !msg.tool_call_id.has_value(),
+            "User message should have both text and image content parts"
+        );
+    }, passed, failed);
+
+    run_test("WP4.2 make_assistant_message without tool calls creates correct Message", []()
+    {
+        auto msg = ogk::agent::make_assistant_message("Assistant response");
+        check(
+            msg.role == ogk::llm::MessageRole::Assistant &&
+            msg.content.size() == 1 &&
+            std::holds_alternative<ogk::llm::TextContent>(msg.content[0]) &&
+            std::get<ogk::llm::TextContent>(msg.content[0]).text == "Assistant response" &&
+            msg.tool_calls.empty() &&
+            !msg.tool_name.has_value() &&
+            !msg.tool_call_id.has_value(),
+            "Assistant message without tool calls should have text content"
+        );
+    }, passed, failed);
+
+    run_test("WP4.2 make_assistant_message with tool calls creates correct Message", []()
+    {
+        std::vector<ogk::llm::ToolCall> calls = {
+            ogk::llm::ToolCall{std::nullopt, "calc", nlohmann::json{{"a", 1}}},
+            ogk::llm::ToolCall{"call-123", "search", nlohmann::json{{"q", "test"}}}
+        };
+        auto msg = ogk::agent::make_assistant_message("", calls);
+        check(
+            msg.role == ogk::llm::MessageRole::Assistant &&
+            msg.content.empty() &&
+            msg.tool_calls.size() == 2 &&
+            msg.tool_calls[0].name == "calc" &&
+            msg.tool_calls[0].arguments["a"] == 1 &&
+            !msg.tool_calls[0].id.has_value() &&
+            msg.tool_calls[1].name == "search" &&
+            msg.tool_calls[1].arguments["q"] == "test" &&
+            msg.tool_calls[1].id.has_value() &&
+            *msg.tool_calls[1].id == "call-123" &&
+            !msg.tool_name.has_value() &&
+            !msg.tool_call_id.has_value(),
+            "Assistant message with tool calls should preserve tool calls and have empty content"
+        );
+    }, passed, failed);
+
+    run_test("WP4.2 make_tool_message preserves tool_name", []()
+    {
+        ogk::llm::ToolCall call{std::nullopt, "calculator", nlohmann::json{{"expr", "1+1"}}};
+        auto msg = ogk::agent::make_tool_message(call, "{\"success\":true,\"data\":{\"result\":2}}");
+        check(
+            msg.role == ogk::llm::MessageRole::Tool &&
+            msg.tool_name.has_value() &&
+            *msg.tool_name == "calculator" &&
+            msg.content.size() == 1 &&
+            std::holds_alternative<ogk::llm::TextContent>(msg.content[0]) &&
+            std::get<ogk::llm::TextContent>(msg.content[0]).text == "{\"success\":true,\"data\":{\"result\":2}}",
+            "Tool message should preserve tool_name and content"
+        );
+    }, passed, failed);
+
+    run_test("WP4.2 make_tool_message preserves tool_call_id when present", []()
+    {
+        ogk::llm::ToolCall call{"call-456", "calculator", nlohmann::json{{"expr", "1+1"}}};
+        auto msg = ogk::agent::make_tool_message(call, "result");
+        check(
+            msg.role == ogk::llm::MessageRole::Tool &&
+            msg.tool_call_id.has_value() &&
+            *msg.tool_call_id == "call-456" &&
+            msg.tool_name.has_value() &&
+            *msg.tool_name == "calculator",
+            "Tool message should preserve tool_call_id when ToolCall has ID"
+        );
+    }, passed, failed);
+
+    run_test("WP4.2 make_tool_message omits tool_call_id when nullopt", []()
+    {
+        ogk::llm::ToolCall call{std::nullopt, "calculator", nlohmann::json{{"expr", "1+1"}}};
+        auto msg = ogk::agent::make_tool_message(call, "result");
+        check(
+            msg.role == ogk::llm::MessageRole::Tool &&
+            !msg.tool_call_id.has_value() &&
+            msg.tool_name.has_value() &&
+            *msg.tool_name == "calculator",
+            "Tool message should not have tool_call_id when ToolCall ID is nullopt"
+        );
+    }, passed, failed);
+
+    run_test("WP4.2 ConversationHistory preserves insertion order", []()
+    {
+        ogk::agent::ConversationHistory history;
+        history.push_back(ogk::agent::make_system_message("Sys"));
+        history.push_back(ogk::agent::make_user_message("User"));
+        history.push_back(ogk::agent::make_assistant_message("Assistant"));
+        history.push_back(ogk::agent::make_tool_message(
+            ogk::llm::ToolCall{std::nullopt, "tool", nlohmann::json{}}, "result"));
+
+        check(
+            history.size() == 4 &&
+            history[0].role == ogk::llm::MessageRole::System &&
+            history[1].role == ogk::llm::MessageRole::User &&
+            history[2].role == ogk::llm::MessageRole::Assistant &&
+            history[3].role == ogk::llm::MessageRole::Tool,
+            "ConversationHistory should maintain insertion order of messages"
+        );
+    }, passed, failed);
+
+    run_test("WP4.2 make_tool_message content is serialized result string", []()
+    {
+        const std::string serialized = "{\"success\":true,\"data\":{\"value\":42},\"error\":null}";
+        ogk::llm::ToolCall call{std::nullopt, "calc", nlohmann::json{{"x", 1}}};
+        auto msg = ogk::agent::make_tool_message(call, serialized);
+        check(
+            msg.content.size() == 1 &&
+            std::holds_alternative<ogk::llm::TextContent>(msg.content[0]) &&
+            std::get<ogk::llm::TextContent>(msg.content[0]).text == serialized,
+            "Tool message content should be the exact serialized result string"
         );
     }, passed, failed);
 
