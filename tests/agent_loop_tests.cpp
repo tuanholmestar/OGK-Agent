@@ -263,6 +263,30 @@ int main() {
         check(result.history.size() == 2, "History should have system and user messages");
     }, passed, failed);
 
+    run_test("Calculator schema validates expression argument", [&]() {
+        TestDependencies deps;
+        
+        auto state = std::make_shared<RegistryTestToolState>();
+        register_test_tool(deps.tool_registry, "calculator", state, make_calculator_schema());
+        
+        // Valid argument should pass validation
+        auto result = deps.tool_registry.execute("calculator", {{"expression", "1 + 1"}});
+        check(result.success(), "Valid expression argument should pass validation");
+        check(state->execute_calls == 1, "Tool should execute for valid arguments");
+        
+        // Invalid argument (missing expression) should fail validation
+        state->execute_calls = 0;
+        result = deps.tool_registry.execute("calculator", {{"wrong_field", 123}});
+        check(!result.success(), "Missing expression should fail validation");
+        check(state->execute_calls == 0, "Tool should not execute for invalid arguments");
+        
+        // Invalid argument (wrong type) should fail validation
+        state->execute_calls = 0;
+        result = deps.tool_registry.execute("calculator", {{"expression", 123}});
+        check(!result.success(), "Wrong type for expression should fail validation");
+        check(state->execute_calls == 0, "Tool should not execute for wrong type");
+    }, passed, failed);
+
     run_test("AL-02: One Tool Call executes successfully", [&]() {
         TestDependencies deps;
         deps.llm_client.enqueue_response(make_tool_call_response("calculator", {{"expression", "1 + 1"}}));
@@ -281,6 +305,30 @@ int main() {
         check(result.llm_calls == 2, "Should have 2 LLM calls");
         check(result.tool_calls == 1, "Should have 1 tool call");
         check(state->execute_calls == 1, "Tool should be executed once");
+    }, passed, failed);
+
+    run_test("Default schema validates value argument", [&]() {
+        TestDependencies deps;
+        
+        auto state = std::make_shared<RegistryTestToolState>();
+        register_test_tool(deps.tool_registry, "test_tool", state); // uses default schema
+        
+        // Valid argument should pass validation
+        auto result = deps.tool_registry.execute("test_tool", {{"value", 42}});
+        check(result.success(), "Valid value argument should pass validation");
+        check(state->execute_calls == 1, "Tool should execute for valid arguments");
+        
+        // Invalid argument (missing value) should fail validation
+        state->execute_calls = 0;
+        result = deps.tool_registry.execute("test_tool", {{"wrong_field", 123}});
+        check(!result.success(), "Missing value should fail validation");
+        check(state->execute_calls == 0, "Tool should not execute for invalid arguments");
+        
+        // Invalid argument (wrong type) should fail validation
+        state->execute_calls = 0;
+        result = deps.tool_registry.execute("test_tool", {{"value", "not an integer"}});
+        check(!result.success(), "Wrong type for value should fail validation");
+        check(state->execute_calls == 0, "Tool should not execute for wrong type");
     }, passed, failed);
 
     run_test("AL-03: Multiple Tool Calls execute sequentially", [&]() {
@@ -461,6 +509,11 @@ int main() {
 
         check(result.termination_reason == TerminationReason::Completed, "Should complete");
 
+        // Verify skill was loaded and injected
+        const auto load_report = deps.skill_loader.load();
+        check(load_report.skills.size() == 1, "Skill should be loaded");
+        check(load_report.skills[0].name == "test_skill", "Skill name should match");
+
         // Cleanup
         std::filesystem::remove_all(temp_dir, ec);
         // Ignore cleanup errors
@@ -476,6 +529,10 @@ int main() {
         std::filesystem::create_directories(temp_dir, ec);
         check(!ec, "Failed to create temp directory: " + ec.message());
         deps.skill_loader = SkillLoader(temp_dir);
+
+        // Verify empty skill directory
+        const auto load_report = deps.skill_loader.load();
+        check(load_report.skills.empty(), "No skills should be loaded from empty directory");
 
         AgentLoop agent(make_deps(deps));
 
@@ -547,8 +604,11 @@ int main() {
         deps.llm_client.enqueue_response(make_tool_call_response("failing_tool", {{"value", 1}}));
         deps.llm_client.enqueue_response(make_direct_response("Done"));
 
+        // Register a tool (won't be called due to override)
         auto state = std::make_shared<RegistryTestToolState>();
         register_test_tool(deps.tool_registry, "failing_tool", state);
+
+        bool override_called = false;
 
         class FailingExecuteAgentLoop final : public AgentLoop {
         public:
@@ -559,6 +619,7 @@ int main() {
                 const ogk::llm::ToolCall& tool_call,
                 RunContext& context
             ) override {
+                override_called = true;
                 throw std::runtime_error("Simulated execute_tool_call failure");
             }
         };
@@ -568,6 +629,7 @@ int main() {
         AgentRunRequest request{"Test"};
         AgentRunResult result = agent.run(request);
 
+        check(override_called, "Override execute_tool_call should be called");
         check(result.termination_reason == TerminationReason::ToolExecutionError, "Should terminate with ToolExecutionError");
         check(result.tool_calls == 1, "Tool call should be counted");
         check(!result.diagnostics.empty(), "Diagnostic should be recorded");
