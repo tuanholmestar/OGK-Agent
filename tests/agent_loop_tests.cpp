@@ -83,7 +83,7 @@ struct RegistryTestToolState {
     int execute_calls = 0;
     bool throw_on_execute = false;
     ToolResult result = ToolResult::make_success({{"result", "ok"}});
-    std::vector<std::string>* execution_log = nullptr;
+    std::shared_ptr<std::vector<std::string>> execution_log;
 };
 
 class RegistryTestTool final : public Tool {
@@ -414,14 +414,14 @@ int main() {
         });
         deps.llm_client.enqueue_response(make_direct_response("Done"));
 
-        std::vector<std::string> execution_log;
+        auto execution_log = std::make_shared<std::vector<std::string>>();
 
         auto state1 = std::make_shared<RegistryTestToolState>();
         auto state2 = std::make_shared<RegistryTestToolState>();
         auto state3 = std::make_shared<RegistryTestToolState>();
-        state1->execution_log = &execution_log;
-        state2->execution_log = &execution_log;
-        state3->execution_log = &execution_log;
+        state1->execution_log = execution_log;
+        state2->execution_log = execution_log;
+        state3->execution_log = execution_log;
         register_test_tool(deps.tool_registry, "first", state1);
         register_test_tool(deps.tool_registry, "second", state2);
         register_test_tool(deps.tool_registry, "third", state3);
@@ -431,10 +431,10 @@ int main() {
         AgentRunRequest request{"Test"};
         AgentRunResult result = agent.run(request);
 
-        check(execution_log.size() == 3, "Should have 3 execution log entries");
-        check(execution_log[0] == "third", "First executed should be third");
-        check(execution_log[1] == "first", "Second executed should be first");
-        check(execution_log[2] == "second", "Third executed should be second");
+        check(execution_log->size() == 3, "Should have 3 execution log entries");
+        check((*execution_log)[0] == "third", "First executed should be third");
+        check((*execution_log)[1] == "first", "Second executed should be first");
+        check((*execution_log)[2] == "second", "Third executed should be second");
     }, passed, failed);
 
     run_test("Skill injection works correctly", [&]() {
@@ -443,8 +443,12 @@ int main() {
 
         // Create a temporary skill file
         std::filesystem::path temp_dir = std::filesystem::temp_directory_path() / "ogk_test_skills";
-        std::filesystem::create_directories(temp_dir);
-        std::ofstream skill_file(temp_dir / "test_skill.md");
+        std::error_code ec;
+        std::filesystem::create_directories(temp_dir, ec);
+        check(!ec, "Failed to create temp directory: " + ec.message());
+
+        std::ofstream skill_file(temp_dir / "test_skill.md", std::ios::binary);
+        check(static_cast<bool>(skill_file), "Failed to create skill file");
         skill_file << "---\nname: test_skill\ndescription: Test skill\nkeywords:\n  - test\n---\n# Test Skill\nSkill content here\n";
         skill_file.close();
 
@@ -458,7 +462,8 @@ int main() {
         check(result.termination_reason == TerminationReason::Completed, "Should complete");
 
         // Cleanup
-        std::filesystem::remove_all(temp_dir);
+        std::filesystem::remove_all(temp_dir, ec);
+        // Ignore cleanup errors
     }, passed, failed);
 
     run_test("No matching skills adds no unnecessary content", [&]() {
@@ -467,7 +472,9 @@ int main() {
 
         // Use empty skills directory
         std::filesystem::path temp_dir = std::filesystem::temp_directory_path() / "ogk_test_skills_empty";
-        std::filesystem::create_directories(temp_dir);
+        std::error_code ec;
+        std::filesystem::create_directories(temp_dir, ec);
+        check(!ec, "Failed to create temp directory: " + ec.message());
         deps.skill_loader = SkillLoader(temp_dir);
 
         AgentLoop agent(make_deps(deps));
@@ -494,7 +501,8 @@ int main() {
         check(has_system, "System message should exist");
 
         // Cleanup
-        std::filesystem::remove_all(temp_dir);
+        std::filesystem::remove_all(temp_dir, ec);
+        // Ignore cleanup errors
     }, passed, failed);
 
     run_test("LLM exception maps to LLMError", [&]() {
