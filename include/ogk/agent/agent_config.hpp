@@ -55,7 +55,7 @@ struct RunContext {
 
 struct AgentRunResult {
     ConversationHistory history;
-    TerminationReason termination_reason;
+    TerminationReason termination_reason = TerminationReason::Completed;
     std::string final_response;
     std::size_t llm_calls = 0;
     std::size_t tool_calls = 0;

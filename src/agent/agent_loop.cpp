@@ -159,7 +159,8 @@ void AgentLoop::append_assistant_message(
 
 std::vector<ogk::skills::SkillMatch> AgentLoop::select_skills(const std::string& task) {
     const auto load_report = deps_.skill_loader.load();
-    return deps_.skill_selector.select(task, load_report.skills);
+    loaded_skills_ = std::move(load_report.skills);
+    return deps_.skill_selector.select(task, loaded_skills_);
 }
 
 std::string AgentLoop::build_system_prompt(
@@ -228,17 +229,6 @@ void AgentLoop::run_impl(const AgentRunRequest& request, RunContext& context, Ag
     context.history.push_back(make_user_message(request.task));
 
     while (true) {
-        const auto step_limit_reason = check_step_limit(context);
-        if (step_limit_reason != TerminationReason::Completed) {
-            result.termination_reason = step_limit_reason;
-            notify_observers(AgentEvent{
-                .type = AgentEventType::RunTerminated,
-                .step_index = context.llm_calls,
-                .termination_reason = step_limit_reason
-            });
-            return;
-        }
-
         ogk::llm::ChatRequest chat_request;
         try {
             chat_request = build_request(context);
@@ -258,6 +248,10 @@ void AgentLoop::run_impl(const AgentRunRequest& request, RunContext& context, Ag
         } catch (const ogk::llm::InvalidRequestError& error) {
             handle_request_build_error(error, context, result);
             return;
+        } catch (const std::logic_error&) {
+            // Reentrancy violation (std::logic_error from run() or add_observer())
+            // must propagate out, not be converted to LLMError
+            throw;
         } catch (const std::exception& error) {
             handle_llm_error(error, context, result);
             return;
@@ -324,6 +318,18 @@ void AgentLoop::run_impl(const AgentRunRequest& request, RunContext& context, Ag
         }
 
         append_assistant_message(response, context);
+
+        // Check max_steps after receiving response
+        // The Nth LLM call is allowed; if it has tool calls, terminate with MaxStepsReached
+        if (context.llm_calls >= config_.max_steps && !response.message.tool_calls.empty()) {
+            result.termination_reason = TerminationReason::MaxStepsReached;
+            notify_observers(AgentEvent{
+                .type = AgentEventType::RunTerminated,
+                .step_index = context.llm_calls,
+                .termination_reason = result.termination_reason
+            });
+            return;
+        }
 
         if (response.message.tool_calls.empty()) {
             std::string final_content;
@@ -402,7 +408,7 @@ void AgentLoop::process_tool_calls(
 
         context.tool_calls++;
 
-        ogk::tools::ToolResult tool_result = ogk::tools::ToolResult::make_success({});
+        ogk::tools::ToolResult tool_result = ogk::tools::ToolResult::make_success(nlohmann::json::object());
         try {
             tool_result = execute_tool_call(tool_call, context);
         } catch (const std::exception& error) {

@@ -110,6 +110,7 @@ private:
     const AgentConfig config_;
     std::vector<std::unique_ptr<AgentObserver>> observers_;
     bool running_ = false;
+    std::vector<ogk::skills::Skill> loaded_skills_;
 };
 
 } // namespace ogk::agent

@@ -604,6 +604,23 @@ int main() {
         check(state->execute_calls == 0, "Tool should not be executed");
     }, passed, failed);
 
+    run_test("MaxStepsReached allows direct response on final step", [&]() {
+        TestDependencies deps;
+        deps.llm_client.enqueue_response(make_direct_response("Direct answer"));
+
+        AgentConfig config;
+        config.max_steps = 1;
+
+        AgentLoop agent(make_deps(deps), config);
+
+        AgentRunRequest request{"Test"};
+        AgentRunResult result = agent.run(request);
+
+        check(result.termination_reason == TerminationReason::Completed, "Direct response should complete");
+        check(result.llm_calls == 1, "Should have 1 LLM call");
+        check(result.final_response == "Direct answer", "Final response should match");
+    }, passed, failed);
+
     run_test("MaxToolCallsReached rejects batch entirely", [&]() {
         TestDependencies deps;
         deps.llm_client.enqueue_response(ChatResponse{
