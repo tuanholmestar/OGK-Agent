@@ -1208,6 +1208,10 @@ int main() {
         });
         deps.llm_client.enqueue_response(make_direct_response("Done"));
 
+        ToolPolicy policy;
+        policy.set_allowlist({"tool_a"});
+        deps.tool_registry = ToolRegistry(std::move(policy));
+
         auto state = std::make_shared<RegistryTestToolState>();
         register_test_tool(deps.tool_registry, "tool_a", state);
 
