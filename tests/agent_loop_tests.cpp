@@ -1011,6 +1011,370 @@ int main() {
         check(result.termination_reason == TerminationReason::Completed, "Agent should complete despite observer error");
     }, passed, failed);
 
+    run_test("AL-06: ToolResultSerializer is used and Tool Message contains serialized result", [&]() {
+        TestDependencies deps;
+        deps.llm_client.enqueue_response(make_tool_call_response("test_tool", {{"value", 42}}));
+        deps.llm_client.enqueue_response(make_direct_response("Done"));
+
+        auto state = std::make_shared<RegistryTestToolState>();
+        state->result = ToolResult::make_success({{"custom_field", "custom_value"}});
+        register_test_tool(deps.tool_registry, "test_tool", state);
+
+        AgentLoop agent(make_deps(deps));
+
+        AgentRunRequest request{"Test"};
+        AgentRunResult result = agent.run(request);
+
+        bool found_tool_message = false;
+        for (const auto& msg : result.history) {
+            if (msg.role == MessageRole::Tool) {
+                found_tool_message = true;
+                check(msg.tool_name == "test_tool", "Tool message should have correct tool_name");
+                check(msg.content.size() == 1, "Tool message should have one content part");
+                if (auto* text = std::get_if<TextContent>(&msg.content[0])) {
+                    json parsed = json::parse(text->text);
+                    check(parsed["success"] == true, "Serialized result should indicate success");
+                    check(parsed["data"]["custom_field"] == "custom_value", "Serialized result should contain custom data");
+                } else {
+                    check(false, "Tool message content should be TextContent");
+                }
+            }
+        }
+        check(found_tool_message, "Should have a Tool message in history");
+    }, passed, failed);
+
+    run_test("Invalid arguments through AgentLoop produce InvalidArguments ToolResult", [&]() {
+        TestDependencies deps;
+        deps.llm_client.enqueue_response(make_tool_call_response("test_tool", {{"wrong_field", 123}}));
+        deps.llm_client.enqueue_response(make_direct_response("Done"));
+
+        auto state = std::make_shared<RegistryTestToolState>();
+        register_test_tool(deps.tool_registry, "test_tool", state);
+
+        AgentLoop agent(make_deps(deps));
+
+        AgentRunRequest request{"Test"};
+        AgentRunResult result = agent.run(request);
+
+        check(result.termination_reason == TerminationReason::Completed, "Should complete (error returned to LLM)");
+        check(result.tool_calls == 1, "Tool call should be counted");
+
+        bool found_tool_message = false;
+        for (const auto& msg : result.history) {
+            if (msg.role == MessageRole::Tool) {
+                found_tool_message = true;
+                if (auto* text = std::get_if<TextContent>(&msg.content[0])) {
+                    json parsed = json::parse(text->text);
+                    check(parsed["success"] == false, "Serialized result should indicate failure");
+                    check(parsed["error"]["code"] == "InvalidArguments", "Error code should be InvalidArguments");
+                } else {
+                    check(false, "Tool message content should be TextContent");
+                }
+            }
+        }
+        check(found_tool_message, "Should have a Tool message in history");
+    }, passed, failed);
+
+    run_test("AL-09: Repeated policy-blocked tool calls are detected by LoopDetector", [&]() {
+        TestDependencies deps;
+        deps.llm_client.enqueue_response(make_tool_call_response("blocked_tool", {{"value", 1}}));
+        deps.llm_client.enqueue_response(make_tool_call_response("blocked_tool", {{"value", 2}}));
+        deps.llm_client.enqueue_response(make_tool_call_response("blocked_tool", {{"value", 3}}));
+        deps.llm_client.enqueue_response(make_tool_call_response("blocked_tool", {{"value", 4}}));
+        deps.llm_client.enqueue_response(make_tool_call_response("blocked_tool", {{"value", 5}}));
+        deps.llm_client.enqueue_response(make_direct_response("Done"));
+
+        auto state = std::make_shared<RegistryTestToolState>();
+        register_test_tool(deps.tool_registry, "blocked_tool", state);
+        deps.tool_registry = ToolRegistry(ToolPolicy{}); // default deny
+        register_test_tool(deps.tool_registry, "blocked_tool", state);
+
+        deps.loop_detector = LoopDetector(ogk::tools::LoopDetectorConfig{
+            .generic_warning_threshold = 3,
+            .generic_critical_threshold = 5,
+            .ping_pong_warning_cycles = 2,
+            .ping_pong_critical_cycles = 3
+        });
+
+        AgentLoop agent(make_deps(deps));
+
+        AgentRunRequest request{"Test"};
+        AgentRunResult result = agent.run(request);
+
+        check(result.termination_reason == TerminationReason::LoopDetected, "Should terminate with LoopDetected after 5 repetitions");
+        check(result.tool_calls == 0, "No tool calls should be executed when batch is rejected");
+        check(state->execute_calls == 0, "Tool should not be executed");
+    }, passed, failed);
+
+    run_test("AL-10: Critical in multi-tool batch rejects entire batch", [&]() {
+        TestDependencies deps;
+        deps.llm_client.enqueue_response(ChatResponse{
+            Message{MessageRole::Assistant, {}, {
+                ToolCall{std::nullopt, "repeated_tool", {{"value", 1}}},
+                ToolCall{std::nullopt, "other_tool", {{"value", 2}}}
+            }, std::nullopt, std::nullopt},
+            "stop",
+            Usage{10, 5}
+        });
+        deps.llm_client.enqueue_response(make_direct_response("Done"));
+
+        auto state1 = std::make_shared<RegistryTestToolState>();
+        auto state2 = std::make_shared<RegistryTestToolState>();
+        register_test_tool(deps.tool_registry, "repeated_tool", state1);
+        register_test_tool(deps.tool_registry, "other_tool", state2);
+
+        deps.loop_detector = LoopDetector(ogk::tools::LoopDetectorConfig{
+            .generic_warning_threshold = 1,
+            .generic_critical_threshold = 1,
+            .ping_pong_warning_cycles = 1,
+            .ping_pong_critical_cycles = 1
+        });
+
+        AgentLoop agent(make_deps(deps));
+
+        AgentRunRequest request{"Test"};
+        AgentRunResult result = agent.run(request);
+
+        check(result.termination_reason == TerminationReason::LoopDetected, "Should terminate with LoopDetected");
+        check(result.tool_calls == 0, "No tool calls should be executed");
+        check(state1->execute_calls == 0, "repeated_tool should not be executed");
+        check(state2->execute_calls == 0, "other_tool should not be executed");
+    }, passed, failed);
+
+    run_test("AL-11: No tool executes when batch is rejected", [&]() {
+        TestDependencies deps;
+        deps.llm_client.enqueue_response(ChatResponse{
+            Message{MessageRole::Assistant, {}, {
+                ToolCall{std::nullopt, "tool_a", {{"value", 1}}},
+                ToolCall{std::nullopt, "tool_b", {{"value", 2}}},
+                ToolCall{std::nullopt, "tool_c", {{"value", 3}}}
+            }, std::nullopt, std::nullopt},
+            "stop",
+            Usage{10, 5}
+        });
+        deps.llm_client.enqueue_response(make_direct_response("Done"));
+
+        auto exec_log = std::make_shared<std::vector<std::string>>();
+
+        auto state_a = std::make_shared<RegistryTestToolState>();
+        auto state_b = std::make_shared<RegistryTestToolState>();
+        auto state_c = std::make_shared<RegistryTestToolState>();
+        state_a->execution_log = exec_log;
+        state_b->execution_log = exec_log;
+        state_c->execution_log = exec_log;
+        register_test_tool(deps.tool_registry, "tool_a", state_a);
+        register_test_tool(deps.tool_registry, "tool_b", state_b);
+        register_test_tool(deps.tool_registry, "tool_c", state_c);
+
+        deps.loop_detector = LoopDetector(ogk::tools::LoopDetectorConfig{
+            .generic_warning_threshold = 1,
+            .generic_critical_threshold = 1,
+            .ping_pong_warning_cycles = 1,
+            .ping_pong_critical_cycles = 1
+        });
+
+        AgentLoop agent(make_deps(deps));
+
+        AgentRunRequest request{"Test"};
+        AgentRunResult result = agent.run(request);
+
+        check(result.termination_reason == TerminationReason::LoopDetected, "Should terminate with LoopDetected");
+        check(exec_log->empty(), "Execution log should be empty - no tools executed");
+    }, passed, failed);
+
+    run_test("AL-12: Tool budget rejection does not update LoopDetector state", [&]() {
+        TestDependencies deps;
+        deps.llm_client.enqueue_response(ChatResponse{
+            Message{MessageRole::Assistant, {}, {
+                ToolCall{std::nullopt, "tool_a", {{"value", 1}}},
+                ToolCall{std::nullopt, "tool_a", {{"value", 2}}}
+            }, std::nullopt, std::nullopt},
+            "stop",
+            Usage{10, 5}
+        });
+        deps.llm_client.enqueue_response(make_direct_response("Done"));
+
+        auto state = std::make_shared<RegistryTestToolState>();
+        register_test_tool(deps.tool_registry, "tool_a", state);
+
+        AgentConfig config;
+        config.max_tool_calls = 1;
+
+        AgentLoop agent(make_deps(deps), config);
+
+        AgentRunRequest request1{"Test 1"};
+        AgentRunResult result1 = agent.run(request1);
+
+        check(result1.termination_reason == TerminationReason::MaxToolCallsReached, "First run should hit budget limit");
+        check(result1.tool_calls == 0, "No tools executed in first run");
+
+        deps.llm_client.enqueue_response(make_tool_call_response("tool_a", {{"value", 3}}));
+        deps.llm_client.enqueue_response(make_direct_response("Done"));
+
+        AgentRunRequest request2{"Test 2"};
+        AgentRunResult result2 = agent.run(request2);
+
+        check(result2.termination_reason == TerminationReason::Completed, "Second run should complete");
+        check(result2.tool_calls == 1, "Second run should execute one tool");
+        check(state->execute_calls == 1, "Tool should execute once in second run");
+    }, passed, failed);
+
+    run_test("AL-14: Rejected batch history contains only Assistant Message", [&]() {
+        TestDependencies deps;
+        deps.llm_client.enqueue_response(ChatResponse{
+            Message{MessageRole::Assistant, {}, {
+                ToolCall{std::nullopt, "tool_a", {{"value", 1}}},
+                ToolCall{std::nullopt, "tool_b", {{"value", 2}}}
+            }, std::nullopt, std::nullopt},
+            "stop",
+            Usage{10, 5}
+        });
+        deps.llm_client.enqueue_response(make_direct_response("Done"));
+
+        auto state_a = std::make_shared<RegistryTestToolState>();
+        auto state_b = std::make_shared<RegistryTestToolState>();
+        register_test_tool(deps.tool_registry, "tool_a", state_a);
+        register_test_tool(deps.tool_registry, "tool_b", state_b);
+
+        deps.loop_detector = LoopDetector(ogk::tools::LoopDetectorConfig{
+            .generic_warning_threshold = 1,
+            .generic_critical_threshold = 1,
+            .ping_pong_warning_cycles = 1,
+            .ping_pong_critical_cycles = 1
+        });
+
+        AgentLoop agent(make_deps(deps));
+
+        AgentRunRequest request{"Test"};
+        AgentRunResult result = agent.run(request);
+
+        check(result.termination_reason == TerminationReason::LoopDetected, "Should terminate with LoopDetected");
+
+        int assistant_count = 0;
+        int tool_count = 0;
+        for (const auto& msg : result.history) {
+            if (msg.role == MessageRole::Assistant) assistant_count++;
+            if (msg.role == MessageRole::Tool) tool_count++;
+        }
+        check(assistant_count == 1, "History should contain exactly one Assistant message");
+        check(tool_count == 0, "History should contain zero Tool messages");
+    }, passed, failed);
+
+    run_test("EX-04: Serialization exception produces SerializationError", [&]() {
+        TestDependencies deps;
+        deps.llm_client.enqueue_response(make_tool_call_response("bad_utf8_tool", {{"value", 1}}));
+        deps.llm_client.enqueue_response(make_direct_response("Done"));
+
+        auto state = std::make_shared<RegistryTestToolState>();
+        state->result = ToolResult::make_success({{"data", std::string("\xC0\xAF", 2)}}); // Invalid UTF-8
+        register_test_tool(deps.tool_registry, "bad_utf8_tool", state);
+
+        AgentLoop agent(make_deps(deps));
+
+        AgentRunRequest request{"Test"};
+        AgentRunResult result = agent.run(request);
+
+        check(result.termination_reason == TerminationReason::SerializationError, "Should terminate with SerializationError");
+        check(!result.diagnostics.empty(), "Diagnostic should be recorded");
+        check(result.tool_calls == 1, "Tool call should be counted before serialization");
+    }, passed, failed);
+
+    run_test("RV-10: Unsupported finish_reason produces InvalidLLMResponse", [&]() {
+        TestDependencies deps;
+        deps.llm_client.enqueue_response(ChatResponse{
+            Message{MessageRole::Assistant, {TextContent{"Content"}}, {}, std::nullopt, std::nullopt},
+            "unsupported_reason",
+            Usage{10, 5}
+        });
+
+        AgentLoop agent(make_deps(deps));
+
+        AgentRunRequest request{"Test"};
+        AgentRunResult result = agent.run(request);
+
+        check(result.termination_reason == TerminationReason::InvalidLLMResponse, "Should terminate with InvalidLLMResponse");
+    }, passed, failed);
+
+    run_test("BT-03: max_tool_calls = 0 permits a direct LLM answer", [&]() {
+        TestDependencies deps;
+        deps.llm_client.enqueue_response(make_direct_response("Direct answer"));
+
+        AgentConfig config;
+        config.max_tool_calls = 0;
+
+        AgentLoop agent(make_deps(deps), config);
+
+        AgentRunRequest request{"Test"};
+        AgentRunResult result = agent.run(request);
+
+        check(result.termination_reason == TerminationReason::Completed, "Direct answer should complete");
+        check(result.llm_calls == 1, "Should have 1 LLM call");
+        check(result.tool_calls == 0, "Should have 0 tool calls");
+        check(result.final_response == "Direct answer", "Final response should match");
+    }, passed, failed);
+
+    run_test("BT-04: max_tool_calls = 0 rejects a tool-call batch", [&]() {
+        TestDependencies deps;
+        deps.llm_client.enqueue_response(make_tool_call_response("test_tool", {{"value", 1}}));
+        deps.llm_client.enqueue_response(make_direct_response("Done"));
+
+        auto state = std::make_shared<RegistryTestToolState>();
+        register_test_tool(deps.tool_registry, "test_tool", state);
+
+        AgentConfig config;
+        config.max_tool_calls = 0;
+
+        AgentLoop agent(make_deps(deps), config);
+
+        AgentRunRequest request{"Test"};
+        AgentRunResult result = agent.run(request);
+
+        check(result.termination_reason == TerminationReason::MaxToolCallsReached, "Should terminate with MaxToolCallsReached");
+        check(result.tool_calls == 0, "No tool calls should be executed");
+        check(state->execute_calls == 0, "Tool should not be executed");
+    }, passed, failed);
+
+    run_test("BT-05: Tool-call counters follow approved execution semantics", [&]() {
+        TestDependencies deps;
+        deps.llm_client.enqueue_response(ChatResponse{
+            Message{MessageRole::Assistant, {}, {
+                ToolCall{std::nullopt, "tool_a", {{"value", 1}}},
+                ToolCall{std::nullopt, "tool_b", {{"value", 2}}}
+            }, std::nullopt, std::nullopt},
+            "stop",
+            Usage{10, 5}
+        });
+        deps.llm_client.enqueue_response(ChatResponse{
+            Message{MessageRole::Assistant, {}, {
+                ToolCall{std::nullopt, "tool_c", {{"value", 3}}}
+            }, std::nullopt, std::nullopt},
+            "stop",
+            Usage{10, 5}
+        });
+        deps.llm_client.enqueue_response(make_direct_response("Done"));
+
+        auto state_a = std::make_shared<RegistryTestToolState>();
+        auto state_b = std::make_shared<RegistryTestToolState>();
+        auto state_c = std::make_shared<RegistryTestToolState>();
+        register_test_tool(deps.tool_registry, "tool_a", state_a);
+        register_test_tool(deps.tool_registry, "tool_b", state_b);
+        register_test_tool(deps.tool_registry, "tool_c", state_c);
+
+        AgentConfig config;
+        config.max_tool_calls = 5;
+
+        AgentLoop agent(make_deps(deps), config);
+
+        AgentRunRequest request{"Test"};
+        AgentRunResult result = agent.run(request);
+
+        check(result.termination_reason == TerminationReason::Completed, "Should complete successfully");
+        check(result.tool_calls == 3, "Should have 3 tool calls total");
+        check(state_a->execute_calls == 1, "tool_a should execute once");
+        check(state_b->execute_calls == 1, "tool_b should execute once");
+        check(state_c->execute_calls == 1, "tool_c should execute once");
+    }, passed, failed);
+
     std::cout << "\nPassed: " << passed << ", Failed: " << failed << "\n";
     return failed == 0 ? 0 : 1;
 }
