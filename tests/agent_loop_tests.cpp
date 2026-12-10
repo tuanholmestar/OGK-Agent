@@ -1066,7 +1066,7 @@ int main() {
                 if (auto* text = std::get_if<TextContent>(&msg.content[0])) {
                     json parsed = json::parse(text->text);
                     check(parsed["success"] == false, "Serialized result should indicate failure");
-                    check(parsed["error"]["code"] == "InvalidArguments", "Error code should be InvalidArguments");
+                    check(parsed["error"]["code"] == "INVALID_ARGUMENTS", "Error code should be INVALID_ARGUMENTS");
                 } else {
                     check(false, "Tool message content should be TextContent");
                 }
