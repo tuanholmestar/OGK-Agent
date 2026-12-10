@@ -20,6 +20,16 @@ bool is_ping_pong_cycle(const std::vector<std::string>& sequence, std::size_t cy
         return false;
     }
 
+    // Check that all elements in the cycle are distinct
+    // (ping-pong requires alternating between different tools)
+    for (std::size_t i = 0; i < cycle_length; ++i) {
+        for (std::size_t j = i + 1; j < cycle_length; ++j) {
+            if (sequence[sequence.size() - cycle_length + i] == sequence[sequence.size() - cycle_length + j]) {
+                return false;
+            }
+        }
+    }
+
     for (std::size_t i = 0; i < cycle_length; ++i) {
         if (sequence[sequence.size() - 2 * cycle_length + i] != sequence[sequence.size() - cycle_length + i]) {
             return false;

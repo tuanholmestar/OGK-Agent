@@ -58,7 +58,7 @@ protected:
         RunContext& context
     );
 
-    virtual void notify_observers(const AgentEvent& event);
+    virtual void notify_observers(const AgentEvent& event, AgentRunResult& result);
 
     virtual bool should_continue_after_llm_response(
         const ogk::llm::ChatResponse& response,

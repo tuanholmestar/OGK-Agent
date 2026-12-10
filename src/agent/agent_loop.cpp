@@ -88,15 +88,14 @@ ogk::tools::ToolResult AgentLoop::execute_tool_call(
     return deps_.tool_registry.execute(tool_call.name, tool_call.arguments);
 }
 
-void AgentLoop::notify_observers(const AgentEvent& event) {
+void AgentLoop::notify_observers(const AgentEvent& event, AgentRunResult& result) {
     for (auto& observer : observers_) {
         try {
             observer->on_event(event);
-        } catch (const std::exception&) {
-            // Observer exceptions are recorded but don't interrupt the run
-            // In a full implementation, we'd add to diagnostics
+        } catch (const std::exception& error) {
+            result.diagnostics.push_back(std::string("Observer exception: ") + error.what());
         } catch (...) {
-            // Non-std exceptions are also caught
+            result.diagnostics.push_back("Observer exception: unknown");
         }
     }
 }
@@ -279,7 +278,7 @@ void AgentLoop::run_impl(const AgentRunRequest& request, RunContext& context, Ag
                 return content;
             }(),
             .usage = response.usage
-        });
+        }, result);
 
         emit_context_warning_if_needed(context, result, response.usage);
 
@@ -289,7 +288,7 @@ void AgentLoop::run_impl(const AgentRunRequest& request, RunContext& context, Ag
                 .type = AgentEventType::RunTerminated,
                 .step_index = context.llm_calls,
                 .termination_reason = result.termination_reason
-            });
+            }, result);
             return;
         }
 
@@ -300,7 +299,7 @@ void AgentLoop::run_impl(const AgentRunRequest& request, RunContext& context, Ag
                 .type = AgentEventType::RunTerminated,
                 .step_index = context.llm_calls,
                 .termination_reason = result.termination_reason
-            });
+            }, result);
             return;
         }
 
@@ -311,7 +310,7 @@ void AgentLoop::run_impl(const AgentRunRequest& request, RunContext& context, Ag
                 .type = AgentEventType::RunTerminated,
                 .step_index = context.llm_calls,
                 .termination_reason = result.termination_reason
-            });
+            }, result);
             return;
         }
 
@@ -321,7 +320,7 @@ void AgentLoop::run_impl(const AgentRunRequest& request, RunContext& context, Ag
                 .type = AgentEventType::RunTerminated,
                 .step_index = context.llm_calls,
                 .termination_reason = result.termination_reason
-            });
+            }, result);
             return;
         }
 
@@ -335,7 +334,7 @@ void AgentLoop::run_impl(const AgentRunRequest& request, RunContext& context, Ag
                 .type = AgentEventType::RunTerminated,
                 .step_index = context.llm_calls,
                 .termination_reason = result.termination_reason
-            });
+            }, result);
             return;
         }
 
@@ -352,7 +351,7 @@ void AgentLoop::run_impl(const AgentRunRequest& request, RunContext& context, Ag
                 .type = AgentEventType::RunTerminated,
                 .step_index = context.llm_calls,
                 .termination_reason = result.termination_reason
-            });
+            }, result);
             return;
         }
 
@@ -363,7 +362,7 @@ void AgentLoop::run_impl(const AgentRunRequest& request, RunContext& context, Ag
                 .type = AgentEventType::RunTerminated,
                 .step_index = context.llm_calls,
                 .termination_reason = result.termination_reason
-            });
+            }, result);
             return;
         }
 
@@ -374,7 +373,7 @@ void AgentLoop::run_impl(const AgentRunRequest& request, RunContext& context, Ag
                 .type = AgentEventType::RunTerminated,
                 .step_index = context.llm_calls,
                 .termination_reason = result.termination_reason
-            });
+            }, result);
             return;
         }
     }
@@ -400,7 +399,7 @@ void AgentLoop::process_tool_calls(
                 .step_index = context.llm_calls,
                 .tool_call_index = i,
                 .tool_call = tool_call
-            });
+            }, result);
         }
     }
 
@@ -412,7 +411,7 @@ void AgentLoop::process_tool_calls(
             .step_index = context.llm_calls,
             .tool_call_index = i,
             .tool_call = tool_call
-        });
+        }, result);
 
         context.tool_calls++;
 
@@ -447,7 +446,7 @@ void AgentLoop::process_tool_calls(
             .tool_call_index = i,
             .tool_call = tool_call,
             .serialized_tool_result = serialized_result
-        });
+        }, result);
     }
 }
 

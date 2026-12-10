@@ -1009,6 +1009,8 @@ int main() {
         AgentRunResult result = agent.run(request);
 
         check(result.termination_reason == TerminationReason::Completed, "Agent should complete despite observer error");
+        check(!result.diagnostics.empty(), "Observer exception should be recorded in diagnostics");
+        check(result.diagnostics[0].find("Observer exception") != std::string::npos, "Diagnostic should mention observer exception");
     }, passed, failed);
 
     run_test("OB-03: Multiple observers receive events in registration order", [&]() {
