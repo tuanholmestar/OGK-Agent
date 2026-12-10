@@ -212,18 +212,26 @@ int main() {
         check(severity == LoopSeverity::None, "ABCABC should not trigger 2-cycle ping-pong detection");
     }, passed, failed);
 
-    run_test("Ping-pong detection uses cycle length from config", [&]() {
+    run_test("Configurable ping-pong warning cycles (2-element)", [&]() {
         LoopDetectorConfig config = default_config;
         config.ping_pong_warning_cycles = 3;
-        config.ping_pong_critical_cycles = 4;
+        config.ping_pong_critical_cycles = 5;
         LoopDetector detector(config);
+        // AB = 1 cycle, ABAB = 2 cycles, ABABAB = 3 cycles
         detector.observe(make_tool_call("tool_a", {{"value", 1}}));
         detector.observe(make_tool_call("tool_b", {{"value", 2}}));
-        detector.observe(make_tool_call("tool_c", {{"value", 3}}));
         detector.observe(make_tool_call("tool_a", {{"value", 1}}));
         detector.observe(make_tool_call("tool_b", {{"value", 2}}));
-        auto severity = detector.observe(make_tool_call("tool_c", {{"value", 3}}));
-        check(severity == LoopSeverity::Warning, "ABCABC (2 cycles of 3) should be Warning with warning_cycles=3");
+        auto s1 = detector.observe(make_tool_call("tool_a", {{"value", 1}}));
+        auto s2 = detector.observe(make_tool_call("tool_b", {{"value", 2}}));
+        check(s2 == LoopSeverity::Warning, "3rd 2-cycle (ABABAB) should be Warning with warning_cycles=3");
+        detector.observe(make_tool_call("tool_a", {{"value", 1}}));
+        detector.observe(make_tool_call("tool_b", {{"value", 2}}));
+        detector.observe(make_tool_call("tool_a", {{"value", 1}}));
+        detector.observe(make_tool_call("tool_b", {{"value", 2}}));
+        auto s3 = detector.observe(make_tool_call("tool_a", {{"value", 1}}));
+        auto s4 = detector.observe(make_tool_call("tool_b", {{"value", 2}}));
+        check(s4 == LoopSeverity::Critical, "5th 2-cycle (ABABABABAB) should be Critical with critical_cycles=5");
     }, passed, failed);
 
     run_test("Warning emission only on None->Warning transition", [&]() {
