@@ -90,7 +90,7 @@ protected:
         const std::string& system_prompt
     );
 
-    virtual void emit_context_warning_if_needed(RunContext& context);
+    virtual void emit_context_warning_if_needed(RunContext& context, AgentRunResult& result, const std::optional<ogk::llm::Usage>& usage);
 
 private:
     void run_impl(const AgentRunRequest& request, RunContext& context, AgentRunResult& result);

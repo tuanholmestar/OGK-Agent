@@ -190,7 +190,7 @@ ogk::llm::Message AgentLoop::create_system_message(const std::string& system_pro
     return make_system_message(system_prompt);
 }
 
-void AgentLoop::emit_context_warning_if_needed(RunContext& context) {
+void AgentLoop::emit_context_warning_if_needed(RunContext& context, AgentRunResult& result, const std::optional<ogk::llm::Usage>& usage) {
     if (context.context_warning_emitted) {
         return;
     }
@@ -204,15 +204,21 @@ void AgentLoop::emit_context_warning_if_needed(RunContext& context) {
         return;
     }
 
-    const double threshold = static_cast<double>(num_ctx) * config_.context_warning_ratio;
-
-    for (const auto& msg : context.history) {
-        // We don't have input_tokens per message, so we can't check per-message
-        // This is a simplified check - in reality we'd track cumulative tokens
+    if (!usage.has_value() || !usage->input_tokens.has_value()) {
+        return;
     }
 
-    // Note: Full context warning requires usage tracking from LLM responses
-    // This is a placeholder for the diagnostic-only warning
+    const double threshold = static_cast<double>(num_ctx) * config_.context_warning_ratio;
+    const double input_tokens = static_cast<double>(*usage->input_tokens);
+
+    if (input_tokens >= threshold) {
+        context.context_warning_emitted = true;
+        result.diagnostics.push_back(
+            "Context warning: input tokens (" + std::to_string(*usage->input_tokens) +
+            ") exceeded " + std::to_string(config_.context_warning_ratio * 100) + "% of context window (" +
+            std::to_string(num_ctx) + ")"
+        );
+    }
 }
 
 void AgentLoop::run_impl(const AgentRunRequest& request, RunContext& context, AgentRunResult& result) {
@@ -274,6 +280,8 @@ void AgentLoop::run_impl(const AgentRunRequest& request, RunContext& context, Ag
             }(),
             .usage = response.usage
         });
+
+        emit_context_warning_if_needed(context, result, response.usage);
 
         if (response.message.role != ogk::llm::MessageRole::Assistant) {
             result.termination_reason = TerminationReason::InvalidLLMResponse;

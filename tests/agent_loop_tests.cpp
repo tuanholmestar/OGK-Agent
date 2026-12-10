@@ -1011,6 +1011,84 @@ int main() {
         check(result.termination_reason == TerminationReason::Completed, "Agent should complete despite observer error");
     }, passed, failed);
 
+    run_test("OB-03: Multiple observers receive events in registration order", [&]() {
+        TestDependencies deps;
+        deps.llm_client.enqueue_response(make_direct_response("Hello"));
+
+        AgentLoop agent(make_deps(deps));
+
+        std::vector<int> observer1_order;
+        std::vector<int> observer2_order;
+        std::vector<int> observer3_order;
+
+        class OrderedObserver : public AgentObserver {
+        public:
+            OrderedObserver(std::vector<int>& order, int id) : order_(order), id_(id) {}
+            void on_event(const AgentEvent&) override {
+                order_.push_back(id_);
+            }
+        private:
+            std::vector<int>& order_;
+            int id_;
+        };
+
+        agent.add_observer(std::make_unique<OrderedObserver>(observer1_order, 1));
+        agent.add_observer(std::make_unique<OrderedObserver>(observer2_order, 2));
+        agent.add_observer(std::make_unique<OrderedObserver>(observer3_order, 3));
+
+        AgentRunRequest request{"Test"};
+        AgentRunResult result = agent.run(request);
+
+        check(result.termination_reason == TerminationReason::Completed, "Should complete");
+        // All observers should receive events in registration order (1, 2, 3)
+        for (size_t i = 0; i < observer1_order.size(); ++i) {
+            check(observer1_order[i] == 1, "Observer 1 should be notified first");
+            check(observer2_order[i] == 2, "Observer 2 should be notified second");
+            check(observer3_order[i] == 3, "Observer 3 should be notified third");
+        }
+    }, passed, failed);
+
+    run_test("OB-09: Observer failure does not prevent other observers from being notified", [&]() {
+        TestDependencies deps;
+        deps.llm_client.enqueue_response(make_direct_response("Hello"));
+
+        AgentLoop agent(make_deps(deps));
+
+        std::vector<int> observer1_events;
+        std::vector<int> observer2_events;
+        std::vector<int> observer3_events;
+
+        class RecordingObserver : public AgentObserver {
+        public:
+            RecordingObserver(std::vector<int>& events, int id) : events_(events), id_(id) {}
+            void on_event(const AgentEvent&) override {
+                events_.push_back(id_);
+            }
+        private:
+            std::vector<int>& events_;
+            int id_;
+        };
+
+        class ThrowingObserver : public AgentObserver {
+        public:
+            void on_event(const AgentEvent&) override {
+                throw std::runtime_error("Observer 2 error");
+            }
+        };
+
+        agent.add_observer(std::make_unique<RecordingObserver>(observer1_events, 1));
+        agent.add_observer(std::make_unique<ThrowingObserver>());
+        agent.add_observer(std::make_unique<RecordingObserver>(observer3_events, 3));
+
+        AgentRunRequest request{"Test"};
+        AgentRunResult result = agent.run(request);
+
+        check(result.termination_reason == TerminationReason::Completed, "Agent should complete despite observer error");
+        check(!observer1_events.empty(), "Observer 1 should receive events");
+        check(!observer3_events.empty(), "Observer 3 should receive events even after observer 2 throws");
+        check(observer1_events.size() == observer3_events.size(), "Observer 1 and 3 should receive same number of events");
+    }, passed, failed);
+
     run_test("AL-06: ToolResultSerializer is used and Tool Message contains serialized result", [&]() {
         TestDependencies deps;
         deps.llm_client.enqueue_response(make_tool_call_response("test_tool", {{"value", 42}}));
@@ -1277,6 +1355,61 @@ int main() {
         check(tool_count == 0, "History should contain zero Tool messages");
     }, passed, failed);
 
+    run_test("OB-08: Rejected batch emits no Tool execution events", [&]() {
+        TestDependencies deps;
+        deps.llm_client.enqueue_response(ChatResponse{
+            Message{MessageRole::Assistant, {}, {
+                ToolCall{std::nullopt, "tool_a", {{"value", 1}}},
+                ToolCall{std::nullopt, "tool_b", {{"value", 2}}}
+            }, std::nullopt, std::nullopt},
+            "stop",
+            Usage{10, 5}
+        });
+        deps.llm_client.enqueue_response(make_direct_response("Done"));
+
+        auto state_a = std::make_shared<RegistryTestToolState>();
+        auto state_b = std::make_shared<RegistryTestToolState>();
+        register_test_tool(deps.tool_registry, "tool_a", state_a);
+        register_test_tool(deps.tool_registry, "tool_b", state_b);
+
+        deps.loop_detector = LoopDetector(ogk::tools::LoopDetectorConfig{
+            .generic_warning_threshold = 1,
+            .generic_critical_threshold = 1,
+            .ping_pong_warning_cycles = 1,
+            .ping_pong_critical_cycles = 1
+        });
+
+        AgentLoop agent(make_deps(deps));
+
+        auto observer = std::make_unique<TestObserver>();
+        auto* observer_ptr = observer.get();
+        agent.add_observer(std::move(observer));
+
+        AgentRunRequest request{"Test"};
+        AgentRunResult result = agent.run(request);
+
+        check(result.termination_reason == TerminationReason::LoopDetected, "Should terminate with LoopDetected");
+
+        const auto& events = observer_ptr->events();
+        bool has_tool_execution_started = false;
+        bool has_tool_execution_completed = false;
+        for (const auto& event : events) {
+            if (event.type == AgentEventType::ToolExecutionStarted) has_tool_execution_started = true;
+            if (event.type == AgentEventType::ToolExecutionCompleted) has_tool_execution_completed = true;
+        }
+        check(!has_tool_execution_started, "Should not have ToolExecutionStarted events for rejected batch");
+        check(!has_tool_execution_completed, "Should not have ToolExecutionCompleted events for rejected batch");
+        // Should have LlmResponseReceived, LoopWarning (optional), RunTerminated
+        bool has_llm_response = false;
+        bool has_run_terminated = false;
+        for (const auto& event : events) {
+            if (event.type == AgentEventType::LlmResponseReceived) has_llm_response = true;
+            if (event.type == AgentEventType::RunTerminated) has_run_terminated = true;
+        }
+        check(has_llm_response, "Should have LlmResponseReceived event");
+        check(has_run_terminated, "Should have RunTerminated event");
+    }, passed, failed);
+
     run_test("EX-04: Serialization exception produces SerializationError", [&]() {
         TestDependencies deps;
         deps.llm_client.enqueue_response(make_tool_call_response("bad_utf8_tool", {{"value", 1}}));
@@ -1398,6 +1531,152 @@ int main() {
         check(state_a->execute_calls == 1, "tool_a should execute once");
         check(state_b->execute_calls == 1, "tool_b should execute once");
         check(state_c->execute_calls == 1, "tool_c should execute once");
+    }, passed, failed);
+
+    run_test("CW-01: Context warning emitted when threshold reached", [&]() {
+        TestDependencies deps;
+        ChatResponse response = make_direct_response("Direct answer");
+        response.usage = Usage{90, 10}; // input_tokens = 90, num_ctx = 100, ratio = 0.8 -> threshold = 80
+        deps.llm_client.enqueue_response(response);
+
+        AgentConfig config;
+        config.chat_options.num_ctx = 100;
+        config.context_warning_ratio = 0.8;
+
+        AgentLoop agent(make_deps(deps), config);
+
+        AgentRunRequest request{"Test"};
+        AgentRunResult result = agent.run(request);
+
+        check(result.termination_reason == TerminationReason::Completed, "Should complete");
+        check(result.diagnostics.size() == 1, "Should have one diagnostic");
+        check(result.diagnostics[0].find("Context warning") != std::string::npos, "Diagnostic should mention context warning");
+        check(result.diagnostics[0].find("90") != std::string::npos, "Diagnostic should mention input tokens");
+    }, passed, failed);
+
+    run_test("CW-02: Context warning not emitted when threshold not reached", [&]() {
+        TestDependencies deps;
+        ChatResponse response = make_direct_response("Direct answer");
+        response.usage = Usage{50, 10}; // input_tokens = 50, num_ctx = 100, ratio = 0.8 -> threshold = 80
+        deps.llm_client.enqueue_response(response);
+
+        AgentConfig config;
+        config.chat_options.num_ctx = 100;
+        config.context_warning_ratio = 0.8;
+
+        AgentLoop agent(make_deps(deps), config);
+
+        AgentRunRequest request{"Test"};
+        AgentRunResult result = agent.run(request);
+
+        check(result.termination_reason == TerminationReason::Completed, "Should complete");
+        check(result.diagnostics.empty(), "Should have no diagnostics");
+    }, passed, failed);
+
+    run_test("CW-03: Context warning skipped when num_ctx not configured", [&]() {
+        TestDependencies deps;
+        ChatResponse response = make_direct_response("Direct answer");
+        response.usage = Usage{90, 10};
+        deps.llm_client.enqueue_response(response);
+
+        AgentConfig config;
+        // num_ctx not configured
+        config.context_warning_ratio = 0.8;
+
+        AgentLoop agent(make_deps(deps), config);
+
+        AgentRunRequest request{"Test"};
+        AgentRunResult result = agent.run(request);
+
+        check(result.termination_reason == TerminationReason::Completed, "Should complete");
+        check(result.diagnostics.empty(), "Should have no diagnostics when num_ctx not configured");
+    }, passed, failed);
+
+    run_test("CW-04: Context warning skipped when input_tokens unavailable", [&]() {
+        TestDependencies deps;
+        ChatResponse response = make_direct_response("Direct answer");
+        response.usage = Usage{std::nullopt, 10}; // input_tokens not available
+        deps.llm_client.enqueue_response(response);
+
+        AgentConfig config;
+        config.chat_options.num_ctx = 100;
+        config.context_warning_ratio = 0.8;
+
+        AgentLoop agent(make_deps(deps), config);
+
+        AgentRunRequest request{"Test"};
+        AgentRunResult result = agent.run(request);
+
+        check(result.termination_reason == TerminationReason::Completed, "Should complete");
+        check(result.diagnostics.empty(), "Should have no diagnostics when input_tokens unavailable");
+    }, passed, failed);
+
+    run_test("CW-05: Context warning emitted at most once per run", [&]() {
+        TestDependencies deps;
+        ChatResponse response1 = make_direct_response("First");
+        response1.usage = Usage{90, 10}; // Exceeds threshold
+        ChatResponse response2 = make_direct_response("Second");
+        response2.usage = Usage{95, 10}; // Also exceeds threshold
+        deps.llm_client.enqueue_response(response1);
+        deps.llm_client.enqueue_response(response2);
+
+        AgentConfig config;
+        config.chat_options.num_ctx = 100;
+        config.context_warning_ratio = 0.8;
+        config.max_steps = 2;
+
+        AgentLoop agent(make_deps(deps), config);
+
+        AgentRunRequest request{"Test"};
+        AgentRunResult result = agent.run(request);
+
+        check(result.termination_reason == TerminationReason::Completed, "Should complete");
+        check(result.diagnostics.size() == 1, "Should have only one context warning diagnostic");
+        check(result.diagnostics[0].find("Context warning") != std::string::npos, "Diagnostic should mention context warning");
+    }, passed, failed);
+
+    run_test("CW-06: New run gets own warning state", [&]() {
+        TestDependencies deps;
+        ChatResponse response1 = make_direct_response("First");
+        response1.usage = Usage{90, 10};
+        ChatResponse response2 = make_direct_response("Second");
+        response2.usage = Usage{90, 10};
+        deps.llm_client.enqueue_response(response1);
+        deps.llm_client.enqueue_response(response2);
+
+        AgentConfig config;
+        config.chat_options.num_ctx = 100;
+        config.context_warning_ratio = 0.8;
+
+        AgentLoop agent(make_deps(deps), config);
+
+        AgentRunRequest request1{"Test 1"};
+        AgentRunResult result1 = agent.run(request1);
+        check(result1.diagnostics.size() == 1, "First run should have warning");
+
+        AgentRunRequest request2{"Test 2"};
+        AgentRunResult result2 = agent.run(request2);
+        check(result2.diagnostics.size() == 1, "Second run should also have warning (independent state)");
+    }, passed, failed);
+
+    run_test("CW-07: Context warning at boundary equality", [&]() {
+        TestDependencies deps;
+        ChatResponse response = make_direct_response("Direct answer");
+        response.usage = Usage{80, 10}; // input_tokens = 80, num_ctx = 100, ratio = 0.8 -> threshold = 80 (exact boundary)
+        deps.llm_client.enqueue_response(response);
+
+        AgentConfig config;
+        config.chat_options.num_ctx = 100;
+        config.context_warning_ratio = 0.8;
+
+        AgentLoop agent(make_deps(deps), config);
+
+        AgentRunRequest request{"Test"};
+        AgentRunResult result = agent.run(request);
+
+        check(result.termination_reason == TerminationReason::Completed, "Should complete");
+        check(result.diagnostics.size() == 1, "Should have warning at exact boundary");
+        check(result.diagnostics[0].find("Context warning") != std::string::npos, "Diagnostic should mention context warning");
     }, passed, failed);
 
     std::cout << "\nPassed: " << passed << ", Failed: " << failed << "\n";
