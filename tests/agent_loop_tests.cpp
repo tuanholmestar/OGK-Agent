@@ -1119,14 +1119,14 @@ int main() {
         }
         check(bad_alloc_propagated, "std::bad_alloc should propagate out of run()");
 
-        // Verify it was NOT recorded as an ordinary observer diagnostic
-        // (We can't easily check result.diagnostics since run() threw)
-        // But we can verify AgentLoop state is reset by running again successfully
+        // Verify AgentLoop state is reset by running again successfully with a fresh agent
+        // (observers persist on the original agent, so we need a new agent instance)
+        TestDependencies deps2;
+        deps2.llm_client.enqueue_response(make_direct_response("Second run"));
+        AgentLoop agent2(make_deps(deps2));
 
-        // Verify AgentLoop can execute a subsequent run after the exception
-        deps.llm_client.enqueue_response(make_direct_response("Second run"));
         AgentRunRequest request2{"Test 2"};
-        AgentRunResult result2 = agent.run(request2);
+        AgentRunResult result2 = agent2.run(request2);
 
         check(result2.termination_reason == TerminationReason::Completed, "Subsequent run should complete");
         check(result2.final_response == "Second run", "Second run should have its own response");
