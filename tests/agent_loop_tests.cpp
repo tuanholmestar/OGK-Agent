@@ -1206,7 +1206,6 @@ int main() {
             "stop",
             Usage{10, 5}
         });
-        deps.llm_client.enqueue_response(make_direct_response("Done"));
 
         ToolPolicy policy;
         policy.set_allowlist({"tool_a"});
