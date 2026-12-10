@@ -15,23 +15,29 @@ std::string make_fingerprint(const ogk::llm::ToolCall& call) {
     return oss.str();
 }
 
-bool is_ping_pong_cycle(const std::vector<std::string>& sequence, std::size_t cycle_length) {
-    if (sequence.size() < 2 * cycle_length) {
+bool is_ping_pong_cycle(const std::vector<std::string>& sequence, std::size_t num_cycles) {
+    // Ping-pong pattern is always 2 elements alternating (A,B,A,B,...)
+    // num_cycles is the number of 2-element cycles
+    // For warning: num_cycles=2 -> check last 4 elements (A,B,A,B)
+    // For critical: num_cycles=3 -> check last 6 elements (A,B,A,B,A,B)
+    const std::size_t pattern_length = 2;
+    const std::size_t required_length = num_cycles * pattern_length;
+
+    if (sequence.size() < required_length) {
         return false;
     }
 
-    // Check that all elements in the cycle are distinct
-    // (ping-pong requires alternating between different tools)
-    for (std::size_t i = 0; i < cycle_length; ++i) {
-        for (std::size_t j = i + 1; j < cycle_length; ++j) {
-            if (sequence[sequence.size() - cycle_length + i] == sequence[sequence.size() - cycle_length + j]) {
-                return false;
-            }
-        }
+    // Check that the two elements in the base pattern are distinct
+    const std::string& first = sequence[sequence.size() - required_length];
+    const std::string& second = sequence[sequence.size() - required_length + 1];
+    if (first == second) {
+        return false; // Not alternating if the two elements are the same
     }
 
-    for (std::size_t i = 0; i < cycle_length; ++i) {
-        if (sequence[sequence.size() - 2 * cycle_length + i] != sequence[sequence.size() - cycle_length + i]) {
+    // Check that the pattern repeats correctly
+    for (std::size_t cycle = 0; cycle < num_cycles; ++cycle) {
+        const std::size_t base = sequence.size() - required_length + cycle * pattern_length;
+        if (sequence[base] != first || sequence[base + 1] != second) {
             return false;
         }
     }
