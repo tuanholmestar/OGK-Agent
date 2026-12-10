@@ -1016,6 +1016,10 @@ int main() {
         deps.llm_client.enqueue_response(make_tool_call_response("test_tool", {{"value", 42}}));
         deps.llm_client.enqueue_response(make_direct_response("Done"));
 
+        ToolPolicy policy;
+        policy.set_allowlist({"test_tool"});
+        deps.tool_registry = ToolRegistry(std::move(policy));
+
         auto state = std::make_shared<RegistryTestToolState>();
         state->result = ToolResult::make_success({{"custom_field", "custom_value"}});
         register_test_tool(deps.tool_registry, "test_tool", state);
@@ -1047,6 +1051,10 @@ int main() {
         TestDependencies deps;
         deps.llm_client.enqueue_response(make_tool_call_response("test_tool", {{"wrong_field", 123}}));
         deps.llm_client.enqueue_response(make_direct_response("Done"));
+
+        ToolPolicy policy;
+        policy.set_allowlist({"test_tool"});
+        deps.tool_registry = ToolRegistry(std::move(policy));
 
         auto state = std::make_shared<RegistryTestToolState>();
         register_test_tool(deps.tool_registry, "test_tool", state);
@@ -1271,6 +1279,10 @@ int main() {
         deps.llm_client.enqueue_response(make_tool_call_response("bad_utf8_tool", {{"value", 1}}));
         deps.llm_client.enqueue_response(make_direct_response("Done"));
 
+        ToolPolicy policy;
+        policy.set_allowlist({"bad_utf8_tool"});
+        deps.tool_registry = ToolRegistry(std::move(policy));
+
         auto state = std::make_shared<RegistryTestToolState>();
         state->result = ToolResult::make_success({{"data", std::string("\xC0\xAF", 2)}}); // Invalid UTF-8
         register_test_tool(deps.tool_registry, "bad_utf8_tool", state);
@@ -1358,6 +1370,10 @@ int main() {
             Usage{10, 5}
         });
         deps.llm_client.enqueue_response(make_direct_response("Done"));
+
+        ToolPolicy policy;
+        policy.set_allowlist({"tool_a", "tool_b", "tool_c"});
+        deps.tool_registry = ToolRegistry(std::move(policy));
 
         auto state_a = std::make_shared<RegistryTestToolState>();
         auto state_b = std::make_shared<RegistryTestToolState>();
