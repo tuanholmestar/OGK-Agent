@@ -1077,11 +1077,17 @@ int main() {
 
     run_test("AL-09: Repeated policy-blocked tool calls are detected by LoopDetector", [&]() {
         TestDependencies deps;
-        deps.llm_client.enqueue_response(make_tool_call_response("blocked_tool", {{"value", 1}}));
-        deps.llm_client.enqueue_response(make_tool_call_response("blocked_tool", {{"value", 2}}));
-        deps.llm_client.enqueue_response(make_tool_call_response("blocked_tool", {{"value", 3}}));
-        deps.llm_client.enqueue_response(make_tool_call_response("blocked_tool", {{"value", 4}}));
-        deps.llm_client.enqueue_response(make_tool_call_response("blocked_tool", {{"value", 5}}));
+        deps.llm_client.enqueue_response(ChatResponse{
+            Message{MessageRole::Assistant, {}, {
+                ToolCall{std::nullopt, "blocked_tool", {{"value", 1}}},
+                ToolCall{std::nullopt, "blocked_tool", {{"value", 1}}},
+                ToolCall{std::nullopt, "blocked_tool", {{"value", 1}}},
+                ToolCall{std::nullopt, "blocked_tool", {{"value", 1}}},
+                ToolCall{std::nullopt, "blocked_tool", {{"value", 1}}}
+            }, std::nullopt, std::nullopt},
+            "stop",
+            Usage{10, 5}
+        });
         deps.llm_client.enqueue_response(make_direct_response("Done"));
 
         auto state = std::make_shared<RegistryTestToolState>();
