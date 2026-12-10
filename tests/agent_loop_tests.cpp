@@ -189,9 +189,9 @@ struct TestDependencies {
     SkillInjector skill_injector;
     LoopDetector loop_detector;
 
-    TestDependencies() 
+    TestDependencies()
         : tool_registry(ToolPolicy{})
-        : skill_loader(std::filesystem::path("/nonexistent/skills")) // non-existent path to avoid scanning current directory
+        , skill_loader(std::filesystem::path("/nonexistent/skills")) // non-existent path to avoid scanning current directory
         , loop_detector(ogk::tools::LoopDetectorConfig{}) {}
 };
 
@@ -264,7 +264,11 @@ int main() {
 
     run_test("Calculator schema validates expression argument", [&]() {
         TestDependencies deps;
-        
+
+        ToolPolicy policy;
+        policy.set_allowlist({"calculator"});
+        deps.tool_registry = ToolRegistry(std::move(policy));
+
         auto state = std::make_shared<RegistryTestToolState>();
         register_test_tool(deps.tool_registry, "calculator", state, make_calculator_schema());
         
@@ -291,6 +295,10 @@ int main() {
         deps.llm_client.enqueue_response(make_tool_call_response("calculator", {{"expression", "1 + 1"}}));
         deps.llm_client.enqueue_response(make_direct_response("The answer is 2"));
 
+        ToolPolicy policy;
+        policy.set_allowlist({"calculator"});
+        deps.tool_registry = ToolRegistry(std::move(policy));
+
         auto state = std::make_shared<RegistryTestToolState>();
         register_test_tool(deps.tool_registry, "calculator", state, make_calculator_schema());
 
@@ -308,7 +316,11 @@ int main() {
 
     run_test("Default schema validates value argument", [&]() {
         TestDependencies deps;
-        
+
+        ToolPolicy policy;
+        policy.set_allowlist({"test_tool"});
+        deps.tool_registry = ToolRegistry(std::move(policy));
+
         auto state = std::make_shared<RegistryTestToolState>();
         register_test_tool(deps.tool_registry, "test_tool", state); // uses default schema
         
@@ -356,6 +368,10 @@ int main() {
             Usage{20, 10}
         });
         deps.llm_client.enqueue_response(make_direct_response("Done"));
+
+        ToolPolicy policy;
+        policy.set_allowlist({"tool_a", "tool_b"});
+        deps.tool_registry = ToolRegistry(std::move(policy));
 
         auto state_a = std::make_shared<RegistryTestToolState>();
         auto state_b = std::make_shared<RegistryTestToolState>();
@@ -475,6 +491,10 @@ int main() {
             Usage{20, 10}
         });
         deps.llm_client.enqueue_response(make_direct_response("Done"));
+
+        ToolPolicy policy;
+        policy.set_allowlist({"first", "second", "third"});
+        deps.tool_registry = ToolRegistry(std::move(policy));
 
         auto execution_log = std::make_shared<std::vector<std::string>>();
 
@@ -629,7 +649,8 @@ int main() {
         auto state = std::make_shared<RegistryTestToolState>();
         register_test_tool(deps.tool_registry, "failing_tool", state);
 
-        bool override_called = false;
+        static bool override_called = false;
+        override_called = false;
 
         class FailingExecuteAgentLoop final : public AgentLoop {
         public:
