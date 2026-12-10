@@ -127,6 +127,21 @@ if(BUILD_TESTING)
         COMMAND ogk_agent_loop_tests
     )
 
+    # LoopDetector Tests
+    add_executable(ogk_loop_detector_tests
+        tests/loop_detector_tests.cpp
+    )
+
+    target_link_libraries(ogk_loop_detector_tests
+        PRIVATE
+            ogk_agent
+    )
+
+    add_test(
+        NAME ogk_loop_detector_tests
+        COMMAND ogk_loop_detector_tests
+    )
+
     # MemoryStore Tests
     add_executable(ogk_memory_store_tests
         tests/memory_store_tests.cpp

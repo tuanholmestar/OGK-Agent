@@ -44,28 +44,31 @@ LoopSeverity LoopDetector::observe(const ogk::llm::ToolCall& call) {
     auto& record = generic_counts_[fingerprint];
     record.count++;
 
+    LoopSeverity generic_severity = LoopSeverity::None;
     if (record.count >= config_.generic_critical_threshold) {
-        return LoopSeverity::Critical;
-    }
-
-    if (record.count >= config_.generic_warning_threshold) {
+        generic_severity = LoopSeverity::Critical;
+    } else if (record.count >= config_.generic_warning_threshold) {
         if (record.last_warning_count < config_.generic_warning_threshold) {
             record.last_warning_count = record.count;
-            return LoopSeverity::Warning;
         }
-        return LoopSeverity::Warning;
+        generic_severity = LoopSeverity::Warning;
     }
 
     recent_sequence_.push_back(fingerprint);
 
+    LoopSeverity ping_pong_severity = LoopSeverity::None;
     if (is_ping_pong_cycle(recent_sequence_, config_.ping_pong_critical_cycles)) {
+        ping_pong_severity = LoopSeverity::Critical;
+    } else if (is_ping_pong_cycle(recent_sequence_, config_.ping_pong_warning_cycles)) {
+        ping_pong_severity = LoopSeverity::Warning;
+    }
+
+    if (generic_severity == LoopSeverity::Critical || ping_pong_severity == LoopSeverity::Critical) {
         return LoopSeverity::Critical;
     }
-
-    if (is_ping_pong_cycle(recent_sequence_, config_.ping_pong_warning_cycles)) {
+    if (generic_severity == LoopSeverity::Warning || ping_pong_severity == LoopSeverity::Warning) {
         return LoopSeverity::Warning;
     }
-
     return LoopSeverity::None;
 }
 
