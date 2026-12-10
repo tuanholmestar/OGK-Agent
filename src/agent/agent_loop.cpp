@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -92,9 +93,14 @@ void AgentLoop::notify_observers(const AgentEvent& event, AgentRunResult& result
     for (auto& observer : observers_) {
         try {
             observer->on_event(event);
-        } catch (const std::exception& error) {
+        }
+        catch (const std::bad_alloc&) {
+            throw;
+        }
+        catch (const std::exception& error) {
             result.diagnostics.push_back(std::string("Observer exception: ") + error.what());
-        } catch (...) {
+        }
+        catch (...) {
             result.diagnostics.push_back("Observer exception: unknown");
         }
     }

@@ -1091,6 +1091,48 @@ int main() {
         check(observer1_events.size() == observer3_events.size(), "Observer 1 and 3 should receive same number of events");
     }, passed, failed);
 
+    run_test("Observer bad_alloc propagates and does not become diagnostic", [&]() {
+        TestDependencies deps;
+        deps.llm_client.enqueue_response(make_direct_response("Hello"));
+
+        AgentLoop agent(make_deps(deps));
+
+        class BadAllocObserver : public AgentObserver {
+        public:
+            void on_event(const AgentEvent&) override {
+                throw std::bad_alloc();
+            }
+        };
+
+        agent.add_observer(std::make_unique<BadAllocObserver>());
+
+        AgentRunRequest request{"Test"};
+
+        // Verify bad_alloc propagates out of run()
+        bool bad_alloc_propagated = false;
+        try {
+            agent.run(request);
+        } catch (const std::bad_alloc&) {
+            bad_alloc_propagated = true;
+        } catch (...) {
+            check(false, "Expected std::bad_alloc to propagate");
+        }
+        check(bad_alloc_propagated, "std::bad_alloc should propagate out of run()");
+
+        // Verify it was NOT recorded as an ordinary observer diagnostic
+        // (We can't easily check result.diagnostics since run() threw)
+        // But we can verify AgentLoop state is reset by running again successfully
+
+        // Verify AgentLoop can execute a subsequent run after the exception
+        deps.llm_client.enqueue_response(make_direct_response("Second run"));
+        AgentRunRequest request2{"Test 2"};
+        AgentRunResult result2 = agent.run(request2);
+
+        check(result2.termination_reason == TerminationReason::Completed, "Subsequent run should complete");
+        check(result2.final_response == "Second run", "Second run should have its own response");
+        check(result2.llm_calls == 1, "Second run should have 1 LLM call");
+    }, passed, failed);
+
     run_test("AL-06: ToolResultSerializer is used and Tool Message contains serialized result", [&]() {
         TestDependencies deps;
         deps.llm_client.enqueue_response(make_tool_call_response("test_tool", {{"value", 42}}));
