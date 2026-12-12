@@ -40,9 +40,11 @@ ToolResultStatus classify_serialized_result(const std::string& serialized) {
         const auto error_it = parsed.find("error");
         if (error_it != parsed.end() && error_it->is_object()) {
             const auto code_it = error_it->find("code");
-            if (code_it != error_it->end() && code_it->is_string() &&
-                code_it->get<std::string>() == "PermissionDenied") {
-                return ToolResultStatus::Blocked;
+            if (code_it != error_it->end() && code_it->is_string()) {
+                const std::string code = code_it->get<std::string>();
+                if (code == "PERMISSION_DENIED" || code == "PermissionDenied") {
+                    return ToolResultStatus::Blocked;
+                }
             }
         }
         return ToolResultStatus::Failed;
