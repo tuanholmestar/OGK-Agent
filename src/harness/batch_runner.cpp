@@ -215,10 +215,10 @@ bool try_create_output_directory(const std::filesystem::path& output_directory) 
         }
     }
     bool created = std::filesystem::create_directory(output_directory, ec);
-    if (!created && ec == std::errc::file_exists) {
-        return false;
-    }
-    if (ec) {
+    if (!created) {
+        if (!ec) {
+            return false;
+        }
         return false;
     }
     return true;

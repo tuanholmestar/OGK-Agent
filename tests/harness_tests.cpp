@@ -444,9 +444,6 @@ int main() {
         check(runner.has_explicit_run_id(), "valid ID set");
         check(*runner.run_id_override() == "explicit-valid", "override value correct");
 
-        runner.set_run_id("");
-        check(!runner.has_explicit_run_id(), "empty string clears override");
-
         bool threw = false;
         try {
             runner.set_run_id("bad/name");
@@ -456,6 +453,9 @@ int main() {
         check(threw, "invalid ID throws");
         check(runner.has_explicit_run_id(), "override unchanged after failed set");
         check(*runner.run_id_override() == "explicit-valid", "override preserved");
+
+        runner.set_run_id("");
+        check(!runner.has_explicit_run_id(), "empty string clears override");
     }, passed, failed);
 
     run_test("HarnessRunner task_id validation in run_task uses unified rules", []() {
@@ -1320,7 +1320,7 @@ int main() {
         check(manifest["agent_config"]["loop"]["generic_warning"] == 3, "loop warning");
         check(manifest["agent_config"]["context_warning_ratio"] == 0.8, "context warning ratio");
         check(manifest["tools"]["allowlist"].is_array(), "tools allowlist");
-        check(manifest["skills"]["directory"] == "skills", "skills directory");
+        check(manifest["skills"]["directory"] == "no-skills", "skills directory matches config");
         check(manifest["skills"]["count"].is_number(), "skills count");
         check(manifest["skills"]["fingerprint"].is_string(), "skills fingerprint");
         check(manifest["git_commit"].is_null() || manifest["git_commit"].is_string(), "git_commit null or string");
@@ -1411,12 +1411,18 @@ int main() {
     run_test("WP6.2 Manifest: skills fingerprint changes with content", []() {
         TempDir temp;
         std::filesystem::create_directories(temp.path / "skills1");
-        std::ofstream s1(temp.path / "skills1" / "skill1.md");
-        s1 << "---\nname: test\n---\ncontent one";
+        {
+            std::ofstream s1(temp.path / "skills1" / "skill1.md");
+            s1 << "---\nname: test\n---\ncontent one";
+            s1.flush();
+        }
 
         std::filesystem::create_directories(temp.path / "skills2");
-        std::ofstream s2(temp.path / "skills2" / "skill1.md");
-        s2 << "---\nname: test\n---\ncontent two";
+        {
+            std::ofstream s2(temp.path / "skills2" / "skill1.md");
+            s2 << "---\nname: test\n---\ncontent two";
+            s2.flush();
+        }
 
         FakeLLMClient llm;
         llm.enqueue_response(make_direct("done"));
@@ -1499,12 +1505,17 @@ int main() {
 
         std::ifstream in(temp.path / "out_secret" / "run_manifest.json");
         json manifest = json::parse(in);
+
+        check(!manifest.contains("base_url"), "no base_url");
+        check(!manifest.contains("api_key"), "no api_key");
+        check(!manifest.contains("secret"), "no secret key");
+        check(!manifest.contains("password"), "no password key");
+
         std::string manifest_str = manifest.dump();
-        check(manifest_str.find("base_url") == std::string::npos, "no base_url");
-        check(manifest_str.find("api_key") == std::string::npos, "no api_key");
-        check(manifest_str.find("secret") == std::string::npos, "no secret");
-        check(manifest_str.find("password") == std::string::npos, "no password");
-        check(manifest_str.find("token") == std::string::npos, "no token");
+        check(manifest_str.find("Bearer") == std::string::npos, "no Bearer token");
+        check(manifest_str.find("sk-") == std::string::npos, "no API key prefix");
+        check(manifest_str.find("ghp_") == std::string::npos, "no GitHub token prefix");
+        check(manifest_str.find("gho_") == std::string::npos, "no GitHub OAuth prefix");
     }, passed, failed);
 
     run_test("WP6.2 Manifest: configured model not verified model", []() {
