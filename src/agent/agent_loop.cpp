@@ -243,6 +243,8 @@ void AgentLoop::run_impl(const AgentRunRequest& request, RunContext& context, Ag
         ogk::llm::ChatRequest chat_request;
         try {
             chat_request = build_request(context);
+        } catch (const std::bad_alloc&) {
+            throw;
         } catch (const std::exception& error) {
             handle_request_build_error(error, context, result);
             return;
@@ -262,6 +264,8 @@ void AgentLoop::run_impl(const AgentRunRequest& request, RunContext& context, Ag
         } catch (const std::logic_error&) {
             // Reentrancy violation (std::logic_error from run() or add_observer())
             // must propagate out, not be converted to LLMError
+            throw;
+        } catch (const std::bad_alloc&) {
             throw;
         } catch (const std::exception& error) {
             handle_llm_error(error, context, result);
@@ -424,6 +428,8 @@ void AgentLoop::process_tool_calls(
         ogk::tools::ToolResult tool_result = ogk::tools::ToolResult::make_success(nlohmann::json::object());
         try {
             tool_result = execute_tool_call(tool_call, context);
+        } catch (const std::bad_alloc&) {
+            throw;
         } catch (const std::exception& error) {
             handle_tool_execution_error(error, context, result);
             return;
@@ -435,6 +441,8 @@ void AgentLoop::process_tool_calls(
         std::string serialized_result;
         try {
             serialized_result = deps_.tool_result_serializer.serialize(tool_result);
+        } catch (const std::bad_alloc&) {
+            throw;
         } catch (const std::exception& error) {
             handle_serialization_error(error, context, result);
             return;

@@ -82,6 +82,7 @@ private:
 struct RegistryTestToolState {
     int execute_calls = 0;
     bool throw_on_execute = false;
+    bool throw_bad_alloc = false;
     ToolResult result = ToolResult::make_success({{"result", "ok"}});
     std::shared_ptr<std::vector<std::string>> execution_log;
 };
@@ -110,6 +111,9 @@ public:
         }
         if (state_->throw_on_execute) {
             throw std::runtime_error("Tool execution failed");
+        }
+        if (state_->throw_bad_alloc) {
+            throw std::bad_alloc();
         }
         return state_->result;
     }
@@ -1131,6 +1135,99 @@ int main() {
         check(result2.termination_reason == TerminationReason::Completed, "Subsequent run should complete");
         check(result2.final_response == "Second run", "Second run should have its own response");
         check(result2.llm_calls == 1, "Second run should have 1 LLM call");
+    }, passed, failed);
+
+    run_test("WP4.7: LLM bad_alloc propagates and agent remains reusable", [&]() {
+        TestDependencies deps;
+        deps.llm_client.enqueue_error(std::make_exception_ptr(std::bad_alloc()));
+
+        AgentLoop agent(make_deps(deps));
+
+        bool propagated = false;
+        try {
+            agent.run(AgentRunRequest{"Test"});
+        } catch (const std::bad_alloc&) {
+            propagated = true;
+        }
+        check(propagated, "std::bad_alloc from LLM should propagate out of run()");
+
+        deps.llm_client.enqueue_response(make_direct_response("Recovered"));
+        AgentRunResult result = agent.run(AgentRunRequest{"Test again"});
+        check(result.termination_reason == TerminationReason::Completed,
+              "Agent should be reusable after bad_alloc (running_ reset, no state corruption)");
+        check(result.final_response == "Recovered", "Second run should complete normally");
+    }, passed, failed);
+
+    run_test("WP4.7: build_request bad_alloc propagates (not RequestBuildError)", [&]() {
+        TestDependencies deps;
+
+        class BadAllocBuildAgentLoop final : public AgentLoop {
+        public:
+            using AgentLoop::AgentLoop;
+
+        protected:
+            ChatRequest build_request(const RunContext&) override {
+                throw std::bad_alloc();
+            }
+        };
+
+        BadAllocBuildAgentLoop agent(make_deps(deps));
+
+        bool propagated = false;
+        try {
+            agent.run(AgentRunRequest{"Test"});
+        } catch (const std::bad_alloc&) {
+            propagated = true;
+        }
+        check(propagated, "std::bad_alloc from build_request should propagate out of run()");
+    }, passed, failed);
+
+    run_test("WP4.7: execute_tool_call bad_alloc propagates (not ToolExecutionError)", [&]() {
+        TestDependencies deps;
+        deps.llm_client.enqueue_response(make_tool_call_response("test_tool", {{"value", 1}}));
+
+        class BadAllocExecuteAgentLoop final : public AgentLoop {
+        public:
+            using AgentLoop::AgentLoop;
+
+        protected:
+            ogk::tools::ToolResult execute_tool_call(
+                const ogk::llm::ToolCall&,
+                RunContext&
+            ) override {
+                throw std::bad_alloc();
+            }
+        };
+
+        BadAllocExecuteAgentLoop agent(make_deps(deps));
+
+        bool propagated = false;
+        try {
+            agent.run(AgentRunRequest{"Test"});
+        } catch (const std::bad_alloc&) {
+            propagated = true;
+        }
+        check(propagated, "std::bad_alloc from execute_tool_call should propagate out of run()");
+    }, passed, failed);
+
+    run_test("WP4.7: Tool bad_alloc propagates through ToolRegistry (not InternalError)", [&]() {
+        TestDependencies deps;
+
+        ToolPolicy policy;
+        policy.set_allowlist({"bad_alloc_tool"});
+        deps.tool_registry = ToolRegistry(std::move(policy));
+
+        auto state = std::make_shared<RegistryTestToolState>();
+        state->throw_bad_alloc = true;
+        register_test_tool(deps.tool_registry, "bad_alloc_tool", state);
+
+        bool propagated = false;
+        try {
+            (void)deps.tool_registry.execute("bad_alloc_tool", json{{"value", 1}});
+        } catch (const std::bad_alloc&) {
+            propagated = true;
+        }
+        check(propagated, "std::bad_alloc from Tool should propagate through ToolRegistry::execute");
     }, passed, failed);
 
     run_test("AL-06: ToolResultSerializer is used and Tool Message contains serialized result", [&]() {

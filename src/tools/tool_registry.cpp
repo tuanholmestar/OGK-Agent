@@ -3,6 +3,7 @@
 #include <ogk/tools/tool_errors.hpp>
 
 #include <exception>
+#include <new>
 #include <utility>
 
 namespace ogk::tools {
@@ -86,6 +87,9 @@ ToolResult ToolRegistry::execute(
 
     try {
         return iterator->second.tool->execute(arguments);
+    }
+    catch (const std::bad_alloc&) {
+        throw;
     }
     catch (const std::exception&) {
         return ToolResult::make_error(

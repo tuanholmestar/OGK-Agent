@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <new>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -71,6 +72,9 @@ std::string dump_compact(const Json& value)
             false,
             Json::error_handler_t::strict
         );
+    }
+    catch (const std::bad_alloc&) {
+        throw;
     }
     catch (const Json::exception&) {
         throw ToolResultSerializationError(

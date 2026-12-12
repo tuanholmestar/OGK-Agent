@@ -80,11 +80,11 @@ The main library target is `ogk_agent`.
 
 ### Not implemented yet
 
-- Tool System.
-- Skill System.
-- Agent Core and AgentLoop.
-- Harness & Evaluation.
-- Full benchmark and final integration.
+- Full benchmark and final integration (Phase 6).
+
+Implemented since this list was written: Tool System, Skill System,
+Agent Core/AgentLoop, and Harness & Evaluation (Phase 5,
+`ogk::harness` in `include/ogk/harness/`, `src/harness/`).
 
 These components remain future work and must follow the frozen
 architectural boundaries.

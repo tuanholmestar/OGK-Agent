@@ -12,9 +12,9 @@ Architecture v1.0 boundaries and principles.
 
 - [x] Repository and CMake Foundation
 - [x] Phase 2: LLM Client & Infrastructure
-- [ ] Phase 3: Tool System & Skill System
-- [ ] Phase 4: Agent Core
-- [ ] Phase 5: Harness & Evaluation
+- [x] Phase 3: Tool System & Skill System
+- [x] Phase 4: Agent Core
+- [x] Phase 5: Harness & Evaluation
 - [ ] Phase 6: Integration & Benchmark
 
 ### Current implementation
@@ -28,8 +28,14 @@ Phase 2 provides:
 - Unit tests and HTTP integration tests.
 - GitHub Actions CI workflow.
 
-Tool execution, Skill System, AgentLoop, and Harness & Evaluation
-are not implemented yet.
+Phase 5 provides the Harness & Evaluation layer (`ogk::harness`):
+task definitions/loading, trajectory export (schema v1), keyword and
+functional-DSL evaluators, `HarnessRunner`, and sequential `BatchRunner`
+with summary metrics. See
+[Phase 5 Design](docs/phase-5-design.md) and
+[Phase 5 Handover](docs/phase-5-handover.md).
+Optional benchmark example: build with `-DOGK_BUILD_EXAMPLES=ON` and run
+`ogk_phase5_benchmark [tasks.json] [output_dir] [model]`.
 
 ## Requirements
 
@@ -68,6 +74,10 @@ ctest --test-dir build --output-on-failure
 The test suite contains:
 
 - `ogk_unit_tests`
+- `ogk_agent_loop_tests`
+- `ogk_loop_detector_tests`
+- `ogk_harness_tests`
+- `ogk_memory_store_tests`
 - `ogk_integration_tests`
 
 The integration tests use a mock HTTP server. They do not require a running
@@ -78,3 +88,5 @@ Ollama model. Python 3 is required to run the integration-test server.
 - [Architecture](docs/architecture.md)
 - [Phase 2 Interface Specification](docs/phase-2-interface-spec.md)
 - [Phase 2 Handover](docs/phase-2-handover.md)
+- [Phase 5 Design](docs/phase-5-design.md)
+- [Phase 5 Handover](docs/phase-5-handover.md)
