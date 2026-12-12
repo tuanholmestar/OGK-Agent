@@ -6,6 +6,7 @@
 #include <ogk/llm/llm_client.hpp>
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -17,13 +18,25 @@ struct HarnessConfig {
     std::filesystem::path skills_directory = "skills";
     ogk::agent::AgentConfig agent_config{};
     std::vector<std::string> tool_allowlist;
+    // Workspace grouping id: workspaces live under
+    // <workspace_root>/<run_id>/<task_id>/. Empty means auto-generated
+    // (fresh per run_task call, or one fresh id per BatchRunner run).
+    std::string run_id;
 };
+
+[[nodiscard]] std::string generate_run_id();
 
 class HarnessRunner final {
 public:
     HarnessRunner(ogk::llm::LLMClient& llm_client, HarnessConfig config);
 
     [[nodiscard]] Trajectory run_task(const TaskDefinition& task);
+
+    void set_run_id(std::string run_id);
+
+    [[nodiscard]] bool has_explicit_run_id() const noexcept;
+
+    [[nodiscard]] const std::optional<std::string>& run_id_override() const noexcept;
 
     [[nodiscard]] const std::string& model() const noexcept {
         return config_.model;
@@ -32,6 +45,7 @@ public:
 private:
     ogk::llm::LLMClient& llm_client_;
     HarnessConfig config_;
+    std::optional<std::string> run_id_override_;
 };
 
 } // namespace ogk::harness

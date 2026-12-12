@@ -173,6 +173,24 @@ if(BUILD_TESTING)
         COMMAND ogk_harness_tests
     )
 
+    # Harness HTTP Integration Tests (WP6.1: BatchRunner over real mock HTTP)
+    add_executable(ogk_harness_integration_tests
+        tests/harness_integration_tests.cpp
+    )
+
+    target_link_libraries(ogk_harness_integration_tests
+        PRIVATE
+            ogk_agent
+    )
+
+    add_test(
+        NAME ogk_harness_integration_tests
+        COMMAND
+            ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_integration_tests.py
+            $<TARGET_FILE:ogk_harness_integration_tests>
+    )
+
     # MemoryStore Tests
     add_executable(ogk_memory_store_tests
         tests/memory_store_tests.cpp

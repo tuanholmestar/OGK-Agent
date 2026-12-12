@@ -102,6 +102,64 @@ class MockOllamaHandler(BaseHTTPRequestHandler):
                     "done_reason": "stop"
                 })
 
+            # Mode 5 (WP6.1): content markers for harness HTTP integration tests.
+            # Checked only here so the model-selected modes above keep their
+            # exact behaviour for existing integration tests.
+            elif any(
+                "__mock_http_error__" in str(m.get("content", ""))
+                for m in request_data.get("messages", [])
+                if m.get("role") == "user"
+            ):
+                self.send_json(500, {
+                    "error": "Internal Server Error"
+                })
+
+            elif any(
+                "__mock_tool_write__" in str(m.get("content", ""))
+                for m in request_data.get("messages", [])
+                if m.get("role") == "user"
+            ):
+                messages = request_data.get("messages", [])
+                if any(m.get("role") == "tool" for m in messages):
+                    self.send_json(200, {
+                        "model": model or "mock-model",
+                        "created_at": "2026-01-01T00:00:00Z",
+                        "message": {
+                            "role": "assistant",
+                            "content": "http tool done"
+                        },
+                        "done": True,
+                        "done_reason": "stop",
+                        "prompt_eval_count": 10,
+                        "eval_count": 8
+                    })
+                else:
+                    self.send_json(200, {
+                        "model": model or "mock-model",
+                        "created_at": "2026-01-01T00:00:00Z",
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "id": "call_http_1",
+                                    "function": {
+                                        "name": "write_file",
+                                        "arguments": {
+                                            "path": "result.txt",
+                                            "content": "hello-http",
+                                            "overwrite": True
+                                        }
+                                    }
+                                }
+                            ]
+                        },
+                        "done": True,
+                        "done_reason": "stop",
+                        "prompt_eval_count": 10,
+                        "eval_count": 8
+                    })
+
             # Mode mặc định: Response thành công.
             else:
                 response_data = {

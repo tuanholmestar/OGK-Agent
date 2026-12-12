@@ -23,6 +23,7 @@ struct BatchSummary {
     std::optional<double> average_llm_latency_ms;
     std::optional<long long> total_tokens;
     std::size_t tasks_with_token_usage = 0;
+    std::size_t export_failures = 0;
 };
 
 struct BatchResult {

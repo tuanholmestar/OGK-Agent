@@ -474,7 +474,9 @@ int main() {
         TempDir temp;
         FakeLLMClient llm;
         llm.enqueue_response(make_direct("The answer is 255"));
-        HarnessRunner runner(llm, make_config(temp.path / "ws"));
+        HarnessConfig config = make_config(temp.path / "ws");
+        config.run_id = "run-fixed";
+        HarnessRunner runner(llm, config);
 
         auto trajectory = runner.run_task(make_task("task_001", EvalType::Keyword, "255"));
         check(trajectory.success, "trajectory success");
@@ -485,7 +487,8 @@ int main() {
               "evaluation pass");
         check(trajectory.total_time_ms.has_value(), "total time recorded");
         check(trajectory.steps.size() == 1, "one step");
-        check(std::filesystem::exists(temp.path / "ws" / "task_001"), "workspace created");
+        check(std::filesystem::exists(temp.path / "ws" / "run-fixed" / "task_001"),
+              "workspace created under run id");
     }, passed, failed);
 
     run_test("HarnessRunner functional task via write_file tool", []() {
@@ -666,6 +669,140 @@ int main() {
         check(!summary.evaluable_success_rate.has_value(), "all-error evaluable null");
         check(summary.overall_success_rate.has_value() &&
                   near(*summary.overall_success_rate, 0.0), "all-error overall 0");
+    }, passed, failed);
+
+    run_test("WP6.1.2: repeated same-task run cannot see stale workspace file", []() {
+        TempDir temp;
+        const auto config = make_config(temp.path / "ws");
+        const TaskDefinition task =
+            make_task("repeat_task", EvalType::Functional, "file_exists(\"result.txt\")");
+
+        {
+            FakeLLMClient llm;
+            llm.enqueue_response(make_tool_call(
+                "write_file",
+                json{{"path", "result.txt"}, {"content", "255"}, {"overwrite", true}}));
+            llm.enqueue_response(make_direct("done"));
+            HarnessRunner runner(llm, config);
+            const auto trajectory = runner.run_task(task);
+            check(trajectory.evaluation.has_value() &&
+                      trajectory.evaluation->status == EvaluationStatus::Pass,
+                  "first run creates the file and passes");
+        }
+
+        {
+            FakeLLMClient llm;
+            llm.enqueue_response(make_direct("done"));
+            HarnessRunner runner(llm, config);
+            const auto trajectory = runner.run_task(task);
+            check(trajectory.evaluation.has_value() &&
+                      trajectory.evaluation->status == EvaluationStatus::Fail,
+                  "second run must not observe the stale file from the first run");
+        }
+    }, passed, failed);
+
+    run_test("WP6.1.2: SQLite memory does not leak across repeated runs", []() {
+        TempDir temp;
+        const auto config = make_config(temp.path / "ws");
+
+        {
+            FakeLLMClient llm;
+            llm.enqueue_response(make_tool_call(
+                "memory_save",
+                json{{"content", "secret-token-123"},
+                     {"tags", json::array({"t1"})}}));
+            llm.enqueue_response(make_direct("saved"));
+            HarnessRunner runner(llm, config);
+            const auto trajectory = runner.run_task(
+                make_task("mem_task", EvalType::Keyword, "saved"));
+            check(trajectory.evaluation.has_value() &&
+                      trajectory.evaluation->status == EvaluationStatus::Pass,
+                  "first run saves memory and passes");
+        }
+
+        {
+            FakeLLMClient llm;
+            llm.enqueue_response(make_tool_call(
+                "memory_search",
+                json{{"query", "secret-token-123"}, {"limit", 5}}));
+            llm.enqueue_response(make_direct("searched"));
+            HarnessRunner runner(llm, config);
+            const auto trajectory = runner.run_task(
+                make_task("mem_task", EvalType::Keyword, "searched"));
+            check(!trajectory.steps.empty() && !trajectory.steps[0].tool_results.empty(),
+                  "search result recorded");
+            if (!trajectory.steps.empty() && !trajectory.steps[0].tool_results.empty()) {
+                const auto& serialized =
+                    trajectory.steps[0].tool_results[0].serialized_result;
+                check(serialized.has_value() &&
+                          serialized->find("secret-token-123") == std::string::npos,
+                      "second run search must not return first run memory");
+            }
+        }
+    }, passed, failed);
+
+    run_test("WP6.1.3: repeated batch cannot see previous batch workspace state", []() {
+        TempDir temp;
+        const auto config = make_config(temp.path / "ws");
+        const std::vector<TaskDefinition> tasks{
+            make_task("batch_task", EvalType::Functional, "file_exists(\"result.txt\")")};
+
+        {
+            FakeLLMClient llm;
+            llm.enqueue_response(make_tool_call(
+                "write_file",
+                json{{"path", "result.txt"}, {"content", "7"}, {"overwrite", true}}));
+            llm.enqueue_response(make_direct("done"));
+            HarnessRunner runner(llm, config);
+            BatchRunner batch(runner);
+            const auto result = batch.run(tasks, temp.path / "out1");
+            check(result.summary.passed == 1, "first batch passes");
+        }
+
+        {
+            FakeLLMClient llm;
+            llm.enqueue_response(make_direct("done"));
+            HarnessRunner runner(llm, config);
+            BatchRunner batch(runner);
+            const auto result = batch.run(tasks, temp.path / "out2");
+            check(result.summary.failed == 1,
+                  "second batch must not pass from stale workspace file");
+        }
+    }, passed, failed);
+
+    run_test("WP6.1.4: export failure visible in summary and keeps evaluation semantics", []() {
+        TempDir temp;
+        const auto out = temp.path / "out";
+        std::filesystem::create_directories(out / "trajectory_exp_task.json");
+
+        FakeLLMClient llm;
+        llm.enqueue_response(make_direct("yes"));
+        llm.enqueue_response(make_direct("yes2"));
+        HarnessRunner runner(llm, make_config(temp.path / "ws"));
+        BatchRunner batch(runner);
+        const auto result = batch.run(
+            {make_task("exp_task", EvalType::Keyword, "yes"),
+             make_task("ok_task", EvalType::Keyword, "yes2")},
+            out);
+
+        check(result.trajectories.size() == 2, "both tasks ran");
+        check(result.trajectories[0].evaluation.has_value() &&
+                  result.trajectories[0].evaluation->status == EvaluationStatus::Pass,
+              "export failure must not change PASS evaluation");
+        check(result.trajectories[0].error.has_value() &&
+                  result.trajectories[0].error->find("Export failed") != std::string::npos,
+              "export failure visible in returned trajectory");
+        check(std::filesystem::exists(out / "trajectory_ok_task.json"),
+              "other task still exported");
+
+        check(result.summary.export_failures == 1, "struct counts the export failure");
+
+        std::ifstream in(out / "batch_summary.json");
+        const json summary = json::parse(in);
+        check(summary.contains("export_failures") && summary["export_failures"] == 1,
+              "export failure counted in batch_summary.json");
+        check(summary["passed"] == 2 && summary["total_tasks"] == 2,
+              "summary counts reflect evaluations");
     }, passed, failed);
 
     std::cout << "\nHarness tests: " << passed << " passed, " << failed << " failed\n";
