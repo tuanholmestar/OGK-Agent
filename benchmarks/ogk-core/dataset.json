@@ -1,0 +1,103 @@
+{
+  "dataset": {
+    "dataset_id": "ogk-core",
+    "name": "OGK Core Benchmark",
+    "version": "1.0.0",
+    "description": "Smoke and capability benchmark for the OGK harness.",
+    "task_count": 10,
+    "difficulties": {
+      "calc-plain": "easy",
+      "write-exact": "easy",
+      "write-read-back": "easy",
+      "memory-recall": "easy",
+      "calc-to-file": "medium",
+      "transform-copy": "medium",
+      "memory-two-facts": "medium",
+      "conditional-fix": "medium",
+      "report-builder": "hard",
+      "journal-synthesis": "hard"
+    }
+  },
+  "tasks": [
+    {
+      "id": "calc-plain",
+      "description": "Simple arithmetic calculation",
+      "instruction": "Calculate 123 * 456 + 789 and reply with the result.",
+      "eval_type": "keyword",
+      "eval_script": "56088+789",
+      "max_steps": 3
+    },
+    {
+      "id": "write-exact",
+      "description": "Write exact content to a file",
+      "instruction": "Create a file named exact.txt containing exactly: hello world",
+      "eval_type": "functional",
+      "eval_script": "file_equals(\"exact.txt\", \"hello world\")",
+      "max_steps": 5
+    },
+    {
+      "id": "write-read-back",
+      "description": "Write a file then read it back",
+      "instruction": "Create a file named echo.txt with content: test-content-123, then read it back and confirm the content.",
+      "eval_type": "keyword",
+      "eval_script": "test-content-123",
+      "max_steps": 5
+    },
+    {
+      "id": "memory-recall",
+      "description": "Save a fact to memory and recall it",
+      "instruction": "Save the fact 'The secret code is alpha-7' with tag 'secret', then search for it and report the content.",
+      "eval_type": "keyword",
+      "eval_script": "alpha-7",
+      "max_steps": 5
+    },
+    {
+      "id": "calc-to-file",
+      "description": "Calculate and write result to file",
+      "instruction": "Calculate 25 * 40 + 100 and write the result to result.txt",
+      "eval_type": "functional",
+      "eval_script": "file_equals(\"result.txt\", \"1100\")",
+      "max_steps": 5
+    },
+    {
+      "id": "transform-copy",
+      "description": "Read a file, transform content, write new file",
+      "instruction": "Read the file source.txt, convert its content to uppercase, and write to target.txt",
+      "eval_type": "functional",
+      "eval_script": "file_equals(\"target.txt\", \"HELLO FROM SOURCE\")",
+      "max_steps": 5
+    },
+    {
+      "id": "memory-two-facts",
+      "description": "Store two facts and synthesize answer",
+      "instruction": "Save fact 'Project name: Orion' with tag 'project', save fact 'Version: 2.1' with tag 'project', then search for both and write a summary file summary.txt containing both facts.",
+      "eval_type": "functional",
+      "eval_script": "file_contains(\"summary.txt\", \"Orion\") && file_contains(\"summary.txt\", \"2.1\")",
+      "max_steps": 8
+    },
+    {
+      "id": "conditional-fix",
+      "description": "Read status file and fix if needed",
+      "instruction": "Read the file status.txt. If it contains 'ERROR', overwrite it with 'FIXED'. If it contains 'OK', leave it unchanged. The file initially contains 'ERROR'.",
+      "eval_type": "functional",
+      "eval_script": "file_equals(\"status.txt\", \"FIXED\")",
+      "max_steps": 5
+    },
+    {
+      "id": "report-builder",
+      "description": "Multi-step calculation and report generation",
+      "instruction": "Calculate 15 * 20, 30 * 40, and 50 * 60. Write a report file report.txt with three lines in format: 'Item 1: 300', 'Item 2: 1200', 'Item 3: 3000'.",
+      "eval_type": "functional",
+      "eval_script": "file_contains(\"report.txt\", \"300\") && file_contains(\"report.txt\", \"1200\") && file_contains(\"report.txt\", \"3000\")",
+      "max_steps": 10
+    },
+    {
+      "id": "journal-synthesis",
+      "description": "Recall two memories and create journal entry",
+      "instruction": "Search memory for tag 'meeting' and tag 'decision'. Write a journal entry journal.txt that includes both retrieved facts.",
+      "eval_type": "functional",
+      "eval_script": "file_contains(\"journal.txt\", \"Q3 budget\") && file_contains(\"journal.txt\", \"approved\")",
+      "max_steps": 8
+    }
+  ]
+}

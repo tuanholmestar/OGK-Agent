@@ -1,4 +1,3 @@
-
 cmake_minimum_required(VERSION 3.20)
 
 project(OGK-Agent LANGUAGES CXX)
@@ -7,9 +6,25 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Git commit for provenance (configure-time)
+if(EXISTS "${CMAKE_SOURCE_DIR}/.git")
+    execute_process(
+        COMMAND git rev-parse HEAD
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        OUTPUT_VARIABLE OGK_GIT_COMMIT
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+    )
+else()
+    set(OGK_GIT_COMMIT "")
+endif()
+
 # Compiler options
 add_library(ogk_agent_options INTERFACE)
 target_compile_features(ogk_agent_options INTERFACE cxx_std_23)
+if(OGK_GIT_COMMIT)
+    target_compile_definitions(ogk_agent_options INTERFACE OGK_GIT_COMMIT="${OGK_GIT_COMMIT}")
+endif()
 
 # JSON dependency
 find_package(nlohmann_json 3.11.3 CONFIG QUIET)
@@ -98,12 +113,20 @@ endif()
 # Testing
 include(CTest)
 
-option(OGK_BUILD_EXAMPLES "Build Phase 5 benchmark example" OFF)
+option(OGK_BUILD_EXAMPLES "Build benchmark examples" OFF)
 if(OGK_BUILD_EXAMPLES)
     add_executable(ogk_phase5_benchmark
         examples/phase5_benchmark.cpp
     )
     target_link_libraries(ogk_phase5_benchmark
+        PRIVATE
+            ogk_agent
+    )
+
+    add_executable(ogk_benchmark
+        examples/benchmark.cpp
+    )
+    target_link_libraries(ogk_benchmark
         PRIVATE
             ogk_agent
     )
@@ -158,7 +181,7 @@ if(BUILD_TESTING)
         COMMAND ogk_loop_detector_tests
     )
 
-    # Harness Tests (Phase 5)
+    # Harness Tests (Phase 5 + WP6.2)
     add_executable(ogk_harness_tests
         tests/harness_tests.cpp
     )
@@ -166,6 +189,11 @@ if(BUILD_TESTING)
     target_link_libraries(ogk_harness_tests
         PRIVATE
             ogk_agent
+    )
+
+    target_compile_definitions(ogk_harness_tests
+        PRIVATE
+            OGK_TEST_DATASET_DIR="${CMAKE_SOURCE_DIR}"
     )
 
     add_test(

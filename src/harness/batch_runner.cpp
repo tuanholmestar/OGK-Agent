@@ -1,19 +1,53 @@
 #include <ogk/harness/batch_runner.hpp>
 
+#include <ogk/agent/agent_config.hpp>
+#include <ogk/skills/skill_loader.hpp>
+#include <ogk/tools/loop_detector.hpp>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdint>
 #include <fstream>
+#include <iomanip>
 #include <new>
 #include <numeric>
+#include <sstream>
 #include <stdexcept>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace ogk::harness {
 namespace {
+
+constexpr uint64_t FNV1A_64_OFFSET = 0xcbf29ce484222325ULL;
+constexpr uint64_t FNV1A_64_PRIME = 0x100000001b3ULL;
+
+uint64_t fnv1a_64(std::string_view data) {
+    uint64_t hash = FNV1A_64_OFFSET;
+    for (unsigned char c : data) {
+        hash ^= c;
+        hash *= FNV1A_64_PRIME;
+    }
+    return hash;
+}
+
+std::string fnv1a_64_to_hex(uint64_t hash) {
+    std::ostringstream out;
+    out << "fnv1a64:" << std::hex << std::setw(16) << std::setfill('0') << hash;
+    return out.str();
+}
 
 nlohmann::json optional_double(const std::optional<double>& value) {
     return value.has_value() ? nlohmann::json(*value) : nlohmann::json(nullptr);
 }
 
 nlohmann::json optional_long_long(const std::optional<long long>& value) {
+    return value.has_value() ? nlohmann::json(*value) : nlohmann::json(nullptr);
+}
+
+nlohmann::json optional_string(const std::optional<std::string>& value) {
     return value.has_value() ? nlohmann::json(*value) : nlohmann::json(nullptr);
 }
 
@@ -28,6 +62,166 @@ Trajectory make_error_trajectory(const TaskDefinition& task, const std::string& 
     trajectory.evaluation = EvaluationResult{
         EvaluationStatus::Error, "Task failed to run: " + error, std::nullopt};
     return trajectory;
+}
+
+std::string current_utc_iso8601() {
+    const auto now = std::chrono::system_clock::now();
+    const auto time_t = std::chrono::system_clock::to_time_t(now);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        now.time_since_epoch()) % 1000;
+    std::tm tm{};
+#if defined(_WIN32)
+    gmtime_s(&tm, &time_t);
+#else
+    gmtime_r(&time_t, &tm);
+#endif
+    std::ostringstream out;
+    out << std::put_time(&tm, "%Y-%m-%dT%H:%M:%S") << '.' << std::setw(3) << std::setfill('0') << ms.count() << 'Z';
+    return out.str();
+}
+
+std::string platform_os() {
+#if defined(_WIN32)
+    return "windows";
+#elif defined(__linux__)
+    return "linux";
+#elif defined(__APPLE__)
+    return "macos";
+#else
+    return "unknown";
+#endif
+}
+
+std::string platform_arch() {
+#if defined(_WIN64) || defined(__x86_64__) || defined(__LP64__)
+    return "x86_64";
+#elif defined(_WIN32) || defined(__i386__)
+    return "x86";
+#elif defined(__aarch64__)
+    return "arm64";
+#elif defined(__arm__)
+    return "arm";
+#else
+    return "unknown";
+#endif
+}
+
+std::string git_commit_from_define() {
+#ifdef OGK_GIT_COMMIT
+    return OGK_GIT_COMMIT;
+#else
+    return "";
+#endif
+}
+
+std::string skills_fingerprint(const std::filesystem::path& skills_directory) {
+    std::vector<std::pair<std::string, std::string>> skills;
+    std::error_code ec;
+    if (std::filesystem::exists(skills_directory, ec)) {
+        for (const auto& entry : std::filesystem::directory_iterator(skills_directory, ec)) {
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".md") {
+                std::ifstream input(entry.path(), std::ios::binary);
+                if (input) {
+                    std::string content((std::istreambuf_iterator<char>(input)),
+                                        std::istreambuf_iterator<char>());
+                    skills.emplace_back(entry.path().filename().string(), content);
+                }
+            }
+        }
+    }
+    std::sort(skills.begin(), skills.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::string combined;
+    for (const auto& [name, content] : skills) {
+        combined += name;
+        combined += '\0';
+        combined += content;
+        combined += '\0';
+    }
+    return fnv1a_64_to_hex(fnv1a_64(combined));
+}
+
+std::size_t skills_count(const std::filesystem::path& skills_directory) {
+    std::size_t count = 0;
+    std::error_code ec;
+    if (std::filesystem::exists(skills_directory, ec)) {
+        for (const auto& entry : std::filesystem::directory_iterator(skills_directory, ec)) {
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".md") {
+                ++count;
+            }
+        }
+    }
+    return count;
+}
+
+std::string tasks_hash(const std::vector<TaskDefinition>& tasks) {
+    std::string combined;
+    for (const auto& task : tasks) {
+        combined += task.to_json().dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+        combined += '\0';
+    }
+    return fnv1a_64_to_hex(fnv1a_64(combined));
+}
+
+std::vector<std::string> get_tool_allowlist(const HarnessConfig& config) {
+    if (config.tool_allowlist.empty()) {
+        return {"calculator", "write_file", "read_file", "memory_save", "memory_search"};
+    }
+    return config.tool_allowlist;
+}
+
+nlohmann::json chat_options_to_json(const ogk::llm::ChatOptions& opts) {
+    nlohmann::json out = nlohmann::json::object();
+    out["temperature"] = opts.temperature.has_value() ? nlohmann::json(*opts.temperature) : nlohmann::json(nullptr);
+    out["max_tokens"] = opts.max_tokens.has_value() ? nlohmann::json(*opts.max_tokens) : nlohmann::json(nullptr);
+    out["num_ctx"] = opts.num_ctx.has_value() ? nlohmann::json(*opts.num_ctx) : nlohmann::json(nullptr);
+    out["top_p"] = opts.top_p.has_value() ? nlohmann::json(*opts.top_p) : nlohmann::json(nullptr);
+    out["seed"] = opts.seed.has_value() ? nlohmann::json(*opts.seed) : nlohmann::json(nullptr);
+    out["stop"] = opts.stop;
+    return out;
+}
+
+nlohmann::json loop_config_to_json(const ogk::agent::LoopDetectorConfig& loop) {
+    nlohmann::json out = nlohmann::json::object();
+    out["generic_warning"] = loop.generic_warning_threshold;
+    out["generic_critical"] = loop.generic_critical_threshold;
+    out["ping_pong_warning_cycles"] = loop.ping_pong_warning_cycles;
+    out["ping_pong_critical_cycles"] = loop.ping_pong_critical_cycles;
+    return out;
+}
+
+bool output_directory_is_clean(const std::filesystem::path& output_directory) {
+    std::error_code ec;
+    if (!std::filesystem::exists(output_directory, ec)) {
+        return true;
+    }
+    if (!std::filesystem::is_directory(output_directory, ec)) {
+        return false;
+    }
+    for (const auto& entry : std::filesystem::directory_iterator(output_directory, ec)) {
+        (void)entry;
+        return false;
+    }
+    return true;
+}
+
+bool try_create_output_directory(const std::filesystem::path& output_directory) {
+    std::error_code ec;
+    std::filesystem::path parent = output_directory.parent_path();
+    if (!parent.empty()) {
+        std::filesystem::create_directories(parent, ec);
+        if (ec) {
+            return false;
+        }
+    }
+    bool created = std::filesystem::create_directory(output_directory, ec);
+    if (!created && ec == std::errc::file_exists) {
+        return false;
+    }
+    if (ec) {
+        return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -121,16 +315,24 @@ nlohmann::json batch_summary_to_json(const BatchSummary& summary) {
 
 BatchRunner::BatchRunner(HarnessRunner& runner) : runner_(runner) {}
 
+void BatchRunner::set_dataset_info(DatasetInfo info) {
+    dataset_info_ = std::move(info);
+}
+
 BatchResult BatchRunner::run(
     const std::vector<TaskDefinition>& tasks,
     const std::filesystem::path& output_directory
 ) {
-    std::error_code ec;
-    std::filesystem::create_directories(output_directory, ec);
-    if (ec) {
-        throw std::runtime_error("Cannot create batch output directory '" +
-                                 output_directory.string() + "': " + ec.message());
+    if (!try_create_output_directory(output_directory)) {
+        throw std::runtime_error("Output directory '" + output_directory.string() +
+                                 "' already exists. "
+                                 "Choose a new output directory to avoid overwriting previous run artifacts.");
     }
+
+    const std::string run_id = runner_.has_explicit_run_id()
+                                   ? *runner_.run_id_override()
+                                   : generate_run_id();
+    const std::string started_at = current_utc_iso8601();
 
     BatchResult result;
     result.trajectories.reserve(tasks.size());
@@ -138,7 +340,9 @@ BatchResult BatchRunner::run(
     const std::optional<std::string> saved_run_id = runner_.run_id_override();
     const bool restore_run_id = !saved_run_id.has_value();
     if (restore_run_id) {
-        runner_.set_run_id(generate_run_id());
+        runner_.set_run_id(run_id);
+    } else if (*saved_run_id != run_id) {
+        runner_.set_run_id(run_id);
     }
 
     std::size_t export_failures = 0;
@@ -183,6 +387,60 @@ BatchResult BatchRunner::run(
             throw std::runtime_error("Failed to write batch summary file '" +
                                      summary_path.string() + "'");
         }
+
+        nlohmann::json manifest = nlohmann::json::object();
+        manifest["schema_version"] = 1;
+        manifest["run_id"] = run_id;
+        manifest["started_at"] = started_at;
+
+        if (dataset_info_.has_value()) {
+            manifest["dataset"] = nlohmann::json::object();
+            manifest["dataset"]["dataset_id"] = dataset_info_->dataset_id;
+            manifest["dataset"]["version"] = dataset_info_->version;
+            manifest["dataset"]["task_count"] = tasks.size();
+            manifest["dataset"]["tasks_hash"] = tasks_hash(tasks);
+        } else {
+            manifest["dataset"] = nullptr;
+        }
+
+        manifest["model"] = nlohmann::json::object();
+        manifest["model"]["configured"] = runner_.model();
+
+        manifest["agent_config"] = nlohmann::json::object();
+        const auto& agent_config = runner_.config().agent_config;
+        manifest["agent_config"]["max_steps"] = agent_config.max_steps;
+        manifest["agent_config"]["max_tool_calls"] = agent_config.max_tool_calls;
+        manifest["agent_config"]["chat_options"] = chat_options_to_json(agent_config.chat_options);
+        manifest["agent_config"]["loop"] = loop_config_to_json(agent_config.loop_config);
+        manifest["agent_config"]["context_warning_ratio"] = agent_config.context_warning_ratio;
+
+        manifest["tools"] = nlohmann::json::object();
+        manifest["tools"]["allowlist"] = get_tool_allowlist(runner_.config());
+
+        manifest["skills"] = nlohmann::json::object();
+        manifest["skills"]["directory"] = runner_.config().skills_directory.string();
+        manifest["skills"]["count"] = skills_count(runner_.config().skills_directory);
+        manifest["skills"]["fingerprint"] = skills_fingerprint(runner_.config().skills_directory);
+
+        const std::string git_commit = git_commit_from_define();
+        manifest["git_commit"] = git_commit.empty() ? nlohmann::json(nullptr) : nlohmann::json(git_commit);
+
+        manifest["platform"] = nlohmann::json::object();
+        manifest["platform"]["os"] = platform_os();
+        manifest["platform"]["arch"] = platform_arch();
+
+        const std::filesystem::path manifest_path = output_directory / "run_manifest.json";
+        std::ofstream manifest_output(manifest_path, std::ios::binary | std::ios::trunc);
+        if (!manifest_output) {
+            throw std::runtime_error("Cannot open run manifest file '" +
+                                     manifest_path.string() + "'");
+        }
+        manifest_output << manifest.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+        if (!manifest_output) {
+            throw std::runtime_error("Failed to write run manifest file '" +
+                                     manifest_path.string() + "'");
+        }
+
     } catch (...) {
         if (restore_run_id) {
             runner_.set_run_id(saved_run_id.value_or(""));

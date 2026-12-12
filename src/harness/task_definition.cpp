@@ -7,16 +7,42 @@
 #include <utility>
 
 namespace ogk::harness {
-namespace {
 
 [[noreturn]] void fail_validation(const std::string& message) {
     throw TaskLoadError(TaskLoadError::Kind::ValidationError, message);
 }
 
-bool is_valid_task_id(std::string_view id) {
-    if (id.empty() || id == "." || id == "..") {
+namespace {
+
+bool is_reserved_windows_name(std::string_view name) {
+    static const std::array<std::string_view, 22> reserved = {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    };
+    std::string upper(name);
+    for (char& ch : upper) {
+        ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    }
+    for (const auto& r : reserved) {
+        if (upper == r) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+bool is_valid_workspace_id(std::string_view id) {
+    if (id.empty()) {
         return false;
     }
+    if (id.size() > 255) {
+        return false;
+    }
+
+    // Check all characters are in [A-Za-z0-9._-]
     for (const char ch : id) {
         const bool alnum = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
                            (ch >= '0' && ch <= '9');
@@ -24,7 +50,36 @@ bool is_valid_task_id(std::string_view id) {
             return false;
         }
     }
+
+    // Check not dot-only string
+    bool all_dots = true;
+    for (const char ch : id) {
+        if (ch != '.') {
+            all_dots = false;
+            break;
+        }
+    }
+    if (all_dots) {
+        return false;
+    }
+
+    // Check last character is not a dot
+    if (id.back() == '.') {
+        return false;
+    }
+
+    // Check stem before first dot is not a reserved Windows name
+    const auto dot_pos = id.find('.');
+    std::string_view stem = (dot_pos == std::string_view::npos) ? id : id.substr(0, dot_pos);
+    if (is_reserved_windows_name(stem)) {
+        return false;
+    }
+
     return true;
+}
+
+bool is_valid_task_id(std::string_view id) {
+    return is_valid_workspace_id(id);
 }
 
 std::string required_string(const nlohmann::json& object, const char* field,
@@ -99,8 +154,6 @@ TaskDefinition parse_task_at(const nlohmann::json& value, std::size_t index) {
     return task;
 }
 
-} // namespace
-
 std::string to_string(EvalType type) {
     switch (type) {
         case EvalType::Keyword:
@@ -170,4 +223,16 @@ std::vector<TaskDefinition> TaskLoader::load_from_file(const std::filesystem::pa
     }
 }
 
+nlohmann::json TaskDefinition::to_json() const {
+    nlohmann::json out = nlohmann::json::object();
+    out["id"] = id;
+    out["description"] = description;
+    out["instruction"] = instruction;
+    out["eval_type"] = to_string(eval_type);
+    out["eval_script"] = eval_script;
+    out["max_steps"] = max_steps;
+    return out;
+}
+
 } // namespace ogk::harness
+

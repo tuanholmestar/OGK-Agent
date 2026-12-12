@@ -22,6 +22,7 @@
 #include <map>
 #include <memory>
 #include <new>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -295,7 +296,205 @@ int main() {
         check(tasks.size() == 1 && tasks[0].id == "from_file", "file load mismatch");
     }, passed, failed);
 
+    // ---- WP6.2 F1: Validation helper and unified ID rules ----
+    run_test("is_valid_workspace_id accepts valid IDs", []() {
+        check(is_valid_workspace_id("task_001"), "simple alphanumeric with underscore");
+        check(is_valid_workspace_id("a.b-c_d"), "mixed punctuation");
+        check(is_valid_workspace_id(".hidden"), "leading dot hidden-style");
+        check(is_valid_workspace_id("run-123-456-abcd"), "generated run ID format");
+        check(is_valid_workspace_id("task1.task2"), "dot in middle");
+        check(is_valid_workspace_id("UPPERCASE"), "uppercase");
+        check(is_valid_workspace_id("lowercase"), "lowercase");
+        check(is_valid_workspace_id("123numeric"), "numeric start");
+    }, passed, failed);
+
+    run_test("is_valid_workspace_id rejects empty and dot-only", []() {
+        check(!is_valid_workspace_id(""), "empty");
+        check(!is_valid_workspace_id("."), "single dot");
+        check(!is_valid_workspace_id(".."), "double dot");
+        check(!is_valid_workspace_id("..."), "triple dot");
+    }, passed, failed);
+
+    run_test("is_valid_workspace_id rejects trailing dot", []() {
+        check(!is_valid_workspace_id("a."), "trailing dot");
+        check(!is_valid_workspace_id("task."), "trailing dot on word");
+    }, passed, failed);
+
+    run_test("is_valid_workspace_id rejects path separators and colon", []() {
+        check(!is_valid_workspace_id("a/b"), "forward slash");
+        check(!is_valid_workspace_id("a\\b"), "backslash");
+        check(!is_valid_workspace_id("a:b"), "colon");
+        check(!is_valid_workspace_id("path/to"), "path-like");
+    }, passed, failed);
+
+    run_test("is_valid_workspace_id rejects reserved Windows names", []() {
+        check(!is_valid_workspace_id("CON"), "CON");
+        check(!is_valid_workspace_id("PRN"), "PRN");
+        check(!is_valid_workspace_id("AUX"), "AUX");
+        check(!is_valid_workspace_id("NUL"), "NUL");
+        check(!is_valid_workspace_id("con"), "con lowercase");
+        check(!is_valid_workspace_id("nul.txt"), "NUL with extension");
+        check(!is_valid_workspace_id("COM1"), "COM1");
+        check(!is_valid_workspace_id("COM9"), "COM9");
+        check(!is_valid_workspace_id("com1.txt"), "COM1 with extension");
+        check(!is_valid_workspace_id("LPT1"), "LPT1");
+        check(!is_valid_workspace_id("LPT9"), "LPT9");
+        check(!is_valid_workspace_id("lpt1.log"), "LPT1 with extension");
+    }, passed, failed);
+
+    run_test("is_valid_workspace_id rejects control characters and length > 255", []() {
+        check(!is_valid_workspace_id("a\nb"), "newline");
+        check(!is_valid_workspace_id("a\tb"), "tab");
+        check(!is_valid_workspace_id("a\x00b"), "null byte");
+        std::string long_id(256, 'a');
+        check(!is_valid_workspace_id(long_id), "length 256");
+        std::string max_id(255, 'a');
+        check(is_valid_workspace_id(max_id), "length 255 accepted");
+    }, passed, failed);
+
+    run_test("TaskLoader uses unified validation for task_id", []() {
+        expect_task_load_error(task_json(""), TaskLoadError::Kind::ValidationError);
+        expect_task_load_error(task_json("."), TaskLoadError::Kind::ValidationError);
+        expect_task_load_error(task_json(".."), TaskLoadError::Kind::ValidationError);
+        expect_task_load_error(task_json("..."), TaskLoadError::Kind::ValidationError);
+        expect_task_load_error(task_json("a."), TaskLoadError::Kind::ValidationError);
+        expect_task_load_error(task_json("a/b"), TaskLoadError::Kind::ValidationError);
+        expect_task_load_error(task_json("a\\b"), TaskLoadError::Kind::ValidationError);
+        expect_task_load_error(task_json("a:b"), TaskLoadError::Kind::ValidationError);
+        expect_task_load_error(task_json("CON"), TaskLoadError::Kind::ValidationError);
+        expect_task_load_error(task_json("nul.txt"), TaskLoadError::Kind::ValidationError);
+        expect_task_load_error(task_json("COM1"), TaskLoadError::Kind::ValidationError);
+        expect_task_load_error(task_json("LPT9.txt"), TaskLoadError::Kind::ValidationError);
+        expect_task_load_error(task_json("a\nb"), TaskLoadError::Kind::ValidationError);
+        std::string long_id(256, 'a');
+        json j = task_json("valid");
+        j["id"] = long_id;
+        expect_task_load_error(j, TaskLoadError::Kind::ValidationError);
+    }, passed, failed);
+
+    run_test("TaskLoader accepts valid IDs per unified rules", []() {
+        check(TaskLoader::load_from_json(task_json("task_001")).size() == 1, "simple valid");
+        check(TaskLoader::load_from_json(task_json("a.b-c_d")).size() == 1, "mixed punctuation");
+        check(TaskLoader::load_from_json(task_json(".hidden")).size() == 1, "hidden-style");
+        check(TaskLoader::load_from_json(task_json("run-123-456-abcd")).size() == 1, "run-like ID");
+    }, passed, failed);
+
+    run_test("HarnessConfig run_id validation uses unified rules", []() {
+        TempDir temp;
+        FakeLLMClient llm;
+        llm.enqueue_response(make_direct("ok"));
+
+        HarnessConfig config = make_config(temp.path / "ws");
+        config.run_id = "valid-run";
+        check([&]() {
+            HarnessRunner runner(llm, config);
+            return true;
+        }(), "explicit valid run_id accepted");
+
+        config.run_id = "";
+        check([&]() {
+            HarnessRunner runner(llm, config);
+            return true;
+        }(), "empty run_id means auto-generate");
+
+        config.run_id = ".";
+        bool threw = false;
+        try {
+            HarnessRunner runner(llm, config);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        check(threw, "dot-only run_id rejected");
+
+        config.run_id = "a.";
+        threw = false;
+        try {
+            HarnessRunner runner(llm, config);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        check(threw, "trailing dot run_id rejected");
+
+        config.run_id = "a/b";
+        threw = false;
+        try {
+            HarnessRunner runner(llm, config);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        check(threw, "slash run_id rejected");
+
+        config.run_id = "CON";
+        threw = false;
+        try {
+            HarnessRunner runner(llm, config);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        check(threw, "reserved name run_id rejected");
+    }, passed, failed);
+
+    run_test("HarnessRunner set_run_id uses unified rules", []() {
+        TempDir temp;
+        FakeLLMClient llm;
+        llm.enqueue_response(make_direct("ok"));
+        HarnessRunner runner(llm, make_config(temp.path / "ws"));
+
+        runner.set_run_id("explicit-valid");
+        check(runner.has_explicit_run_id(), "valid ID set");
+        check(*runner.run_id_override() == "explicit-valid", "override value correct");
+
+        runner.set_run_id("");
+        check(!runner.has_explicit_run_id(), "empty string clears override");
+
+        bool threw = false;
+        try {
+            runner.set_run_id("bad/name");
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        check(threw, "invalid ID throws");
+        check(runner.has_explicit_run_id(), "override unchanged after failed set");
+        check(*runner.run_id_override() == "explicit-valid", "override preserved");
+    }, passed, failed);
+
+    run_test("HarnessRunner task_id validation in run_task uses unified rules", []() {
+        TempDir temp;
+        FakeLLMClient llm;
+        llm.enqueue_response(make_direct("ok"));
+        HarnessRunner runner(llm, make_config(temp.path / "ws"));
+
+        const auto bad_task = make_task("bad/name", EvalType::Keyword, "ok");
+        bool threw = false;
+        try {
+            (void)runner.run_task(bad_task);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        check(threw, "invalid task_id throws in run_task");
+    }, passed, failed);
+
+    run_test("Trajectory save_to_file validates task_id", []() {
+        TempDir temp;
+        Trajectory trajectory;
+        trajectory.task_id = "bad/name";
+        trajectory.model = "m";
+
+        bool threw = false;
+        try {
+            trajectory.save_to_file(temp.path);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        check(threw, "invalid task_id throws on save");
+
+        trajectory.task_id = "valid_task";
+        trajectory.save_to_file(temp.path);
+        check(std::filesystem::exists(temp.path / "trajectory_valid_task.json"), "valid task_id saves");
+    }, passed, failed);
+
     // ---- WP5.3 Trajectory ----
+
     run_test("Trajectory serializes null tokens and saves file", []() {
         TempDir temp;
         Trajectory trajectory;
@@ -805,6 +1004,529 @@ int main() {
               "summary counts reflect evaluations");
     }, passed, failed);
 
+    // ---- WP6.2 F2: Run ID lifecycle tests ----
+
+    run_test("WP6.2 F2-A: runner without explicit run_id restores auto mode after exception", []() {
+        TempDir temp;
+        FakeLLMClient llm;
+        llm.enqueue_error(std::make_exception_ptr(std::bad_alloc()));
+        HarnessRunner runner(llm, make_config(temp.path / "ws"));
+        check(!runner.has_explicit_run_id(), "initially no explicit run_id");
+
+        bool propagated = false;
+        try {
+            (void)runner.run_task(make_task("boom", EvalType::Keyword, "x"));
+        } catch (const std::bad_alloc&) {
+            propagated = true;
+        }
+        check(propagated, "bad_alloc must propagate");
+        check(!runner.has_explicit_run_id(),
+              "after exception, runner must not have auto-generated override");
+    }, passed, failed);
+
+    run_test("WP6.2 F2-A: runner with explicit run_id preserves it after exception", []() {
+        TempDir temp;
+        FakeLLMClient llm;
+        llm.enqueue_error(std::make_exception_ptr(std::bad_alloc()));
+        HarnessConfig config = make_config(temp.path / "ws");
+        config.run_id = "exp-fixed";
+        HarnessRunner runner(llm, config);
+        check(runner.has_explicit_run_id(), "initially has explicit run_id");
+        check(*runner.run_id_override() == "exp-fixed", "explicit ID correct");
+
+        bool propagated = false;
+        try {
+            (void)runner.run_task(make_task("boom", EvalType::Keyword, "x"));
+        } catch (const std::bad_alloc&) {
+            propagated = true;
+        }
+        check(propagated, "bad_alloc must propagate");
+        check(runner.has_explicit_run_id(), "explicit run_id preserved after exception");
+        check(*runner.run_id_override() == "exp-fixed", "explicit ID unchanged");
+    }, passed, failed);
+
+    run_test("WP6.2 F2-B: explicit run_id used for all tasks in batch", []() {
+        TempDir temp;
+        FakeLLMClient llm;
+        llm.enqueue_response(make_direct("done"));
+        llm.enqueue_response(make_direct("done"));
+        HarnessConfig config = make_config(temp.path / "ws");
+        config.run_id = "exp-fixed";
+        HarnessRunner runner(llm, config);
+        BatchRunner batch(runner);
+
+        const std::vector<TaskDefinition> tasks = {
+            make_task("t1", EvalType::Keyword, "done"),
+            make_task("t2", EvalType::Keyword, "done"),
+        };
+        auto result = batch.run(tasks, temp.path / "out");
+
+        check(result.trajectories.size() == 2, "both tasks ran");
+        const auto ws_root = temp.path / "ws" / "exp-fixed";
+        check(std::filesystem::exists(ws_root / "t1"), "task t1 workspace under exp-fixed");
+        check(std::filesystem::exists(ws_root / "t2"), "task t2 workspace under exp-fixed");
+        check(!std::filesystem::exists(temp.path / "ws" / "run-"), "no auto-generated run dir");
+        check(runner.has_explicit_run_id(), "explicit run_id not cleared after batch");
+        check(*runner.run_id_override() == "exp-fixed", "explicit ID unchanged");
+    }, passed, failed);
+
+    run_test("WP6.2 F2-C: reuse same runner for two batches gets different auto run_ids", []() {
+        TempDir temp;
+        FakeLLMClient llm1;
+        llm1.enqueue_response(make_direct("done"));
+        HarnessRunner runner(llm1, make_config(temp.path / "ws"));
+        BatchRunner batch(runner);
+
+        const std::vector<TaskDefinition> tasks = {make_task("t1", EvalType::Keyword, "done")};
+
+        auto result1 = batch.run(tasks, temp.path / "out1");
+        check(result1.trajectories.size() == 1, "first batch ran");
+
+        // Find the auto-generated run_id from first batch
+        std::string first_run_id;
+        for (const auto& entry : std::filesystem::directory_iterator(temp.path / "ws")) {
+            if (entry.is_directory() && entry.path().filename().string().rfind("run-", 0) == 0) {
+                first_run_id = entry.path().filename().string();
+                break;
+            }
+        }
+        check(!first_run_id.empty(), "first batch created auto run_id");
+
+        FakeLLMClient llm2;
+        llm2.enqueue_response(make_direct("done"));
+        auto result2 = batch.run(tasks, temp.path / "out2");
+        check(result2.trajectories.size() == 1, "second batch ran");
+
+        // Find the auto-generated run_id from second batch
+        std::string second_run_id;
+        for (const auto& entry : std::filesystem::directory_iterator(temp.path / "ws")) {
+            const std::string name = entry.path().filename().string();
+            if (entry.is_directory() && name.rfind("run-", 0) == 0 && name != first_run_id) {
+                second_run_id = name;
+                break;
+            }
+        }
+        check(!second_run_id.empty(), "second batch created different auto run_id");
+        check(second_run_id != first_run_id, "run_ids must differ between batches");
+
+        // Verify task workspace isolation
+        check(std::filesystem::exists(temp.path / "ws" / first_run_id / "t1"), "first task workspace exists");
+        check(std::filesystem::exists(temp.path / "ws" / second_run_id / "t1"), "second task workspace exists");
+
+        // Second task must not see first task's files
+        FakeLLMClient llm3;
+        llm3.enqueue_response(make_direct("done"));
+        auto trajectory = runner.run_task(make_task("t1", EvalType::Functional, "file_exists(\"result.txt\")"));
+        check(trajectory.evaluation.has_value() &&
+                  trajectory.evaluation->status == EvaluationStatus::Fail,
+              "third run must not see files from previous auto run_ids");
+    }, passed, failed);
+
+    // ---- WP6.2 Dataset and Manifest Tests ----
+
+    const std::string dataset_path = std::string(OGK_TEST_DATASET_DIR) + "/benchmarks/ogk-core/dataset.json";
+
+    run_test("WP6.2 Dataset: load ogk-core dataset successfully", [&dataset_path]() {
+        const auto tasks = TaskLoader::load_from_file(dataset_path);
+        check(tasks.size() == 10, "dataset has 10 tasks");
+    }, passed, failed);
+
+    run_test("WP6.2 Dataset: all task IDs unique", [&dataset_path]() {
+        const auto tasks = TaskLoader::load_from_file(dataset_path);
+        std::set<std::string> ids;
+        for (const auto& task : tasks) {
+            check(ids.insert(task.id).second, "duplicate task id: " + task.id);
+        }
+    }, passed, failed);
+
+    run_test("WP6.2 Dataset: difficulty map covers all 10 tasks", [&dataset_path]() {
+        std::ifstream in(dataset_path);
+        const json dataset = json::parse(in);
+        const auto& difficulties = dataset["dataset"]["difficulties"];
+        check(difficulties.size() == 10, "difficulty map has 10 entries");
+        std::set<std::string> task_ids;
+        for (const auto& task : TaskLoader::load_from_file(dataset_path)) {
+            task_ids.insert(task.id);
+        }
+        for (const auto& [id, diff] : difficulties.items()) {
+            check(task_ids.count(id) > 0, "difficulty references existing task: " + id);
+        }
+    }, passed, failed);
+
+    run_test("WP6.2 Dataset: correct difficulty distribution", [&dataset_path]() {
+        std::ifstream in(dataset_path);
+        const json dataset = json::parse(in);
+        const auto& difficulties = dataset["dataset"]["difficulties"];
+        int easy = 0, medium = 0, hard = 0;
+        for (const auto& [id, diff] : difficulties.items()) {
+            const std::string d = diff.get<std::string>();
+            if (d == "easy") ++easy;
+            else if (d == "medium") ++medium;
+            else if (d == "hard") ++hard;
+            else check(false, "unknown difficulty: " + d);
+        }
+        check(easy == 4, "4 easy tasks");
+        check(medium == 4, "4 medium tasks");
+        check(hard == 2, "2 hard tasks");
+    }, passed, failed);
+
+    run_test("WP6.2 Dataset: task_count matches actual task count", [&dataset_path]() {
+        std::ifstream in(dataset_path);
+        const json dataset = json::parse(in);
+        const auto tasks = TaskLoader::load_from_file(dataset_path);
+        check(dataset["dataset"]["task_count"].get<int>() == static_cast<int>(tasks.size()),
+              "task_count matches actual");
+    }, passed, failed);
+
+    run_test("WP6.2 Dataset: all evaluation scripts valid", [&dataset_path]() {
+        const auto tasks = TaskLoader::load_from_file(dataset_path);
+        for (const auto& task : tasks) {
+            check(!task.eval_script.empty(), "eval_script not empty for " + task.id);
+            check(task.eval_type == EvalType::Keyword || task.eval_type == EvalType::Functional,
+                  "eval_type valid for " + task.id);
+            check(task.max_steps > 0 && task.max_steps <= 1000000,
+                  "max_steps reasonable for " + task.id);
+        }
+    }, passed, failed);
+
+    run_test("WP6.2 Output isolation: two runs produce separate output directories", []() {
+        TempDir temp;
+        FakeLLMClient llm;
+        llm.enqueue_response(make_direct("done"));
+        HarnessRunner runner(llm, make_config(temp.path / "ws"));
+        BatchRunner batch(runner);
+        batch.set_dataset_info({"ogk-core", "1.0.0"});
+
+        const auto tasks = std::vector{make_task("iso_test", EvalType::Keyword, "done")};
+
+        auto result1 = batch.run(tasks, temp.path / "out1");
+        check(result1.trajectories.size() == 1, "first run");
+
+        auto result2 = batch.run(tasks, temp.path / "out2");
+        check(result2.trajectories.size() == 1, "second run");
+
+        check(std::filesystem::exists(temp.path / "out1" / "trajectory_iso_test.json"),
+              "first output exists");
+        check(std::filesystem::exists(temp.path / "out2" / "trajectory_iso_test.json"),
+              "second output exists");
+        check(std::filesystem::exists(temp.path / "out1" / "run_manifest.json"),
+              "first manifest exists");
+        check(std::filesystem::exists(temp.path / "out2" / "run_manifest.json"),
+              "second manifest exists");
+    }, passed, failed);
+
+    run_test("WP6.2 Output isolation: second run into existing directory throws", []() {
+        TempDir temp;
+        FakeLLMClient llm;
+        llm.enqueue_response(make_direct("done"));
+        HarnessRunner runner(llm, make_config(temp.path / "ws"));
+        BatchRunner batch(runner);
+        batch.set_dataset_info({"ogk-core", "1.0.0"});
+
+        const auto tasks = std::vector{make_task("iso_test", EvalType::Keyword, "done")};
+
+        batch.run(tasks, temp.path / "out_collision");
+
+        bool threw = false;
+        try {
+            batch.run(tasks, temp.path / "out_collision");
+        } catch (const std::runtime_error& error) {
+            threw = true;
+            check(std::string(error.what()).find("already exists") != std::string::npos,
+                  "error message mentions existing directory");
+        }
+        check(threw, "second run into same directory throws");
+
+        check(std::filesystem::exists(temp.path / "out_collision" / "trajectory_iso_test.json"),
+              "first run artifacts preserved");
+    }, passed, failed);
+
+    run_test("WP6.2 Output isolation: existing empty directory blocks second run", []() {
+        TempDir temp;
+        std::filesystem::create_directories(temp.path / "out_empty");
+
+        FakeLLMClient llm;
+        llm.enqueue_response(make_direct("done"));
+        HarnessRunner runner(llm, make_config(temp.path / "ws"));
+        BatchRunner batch(runner);
+        batch.set_dataset_info({"ogk-core", "1.0.0"});
+
+        const auto tasks = std::vector{make_task("iso_test", EvalType::Keyword, "done")};
+
+        bool threw = false;
+        try {
+            batch.run(tasks, temp.path / "out_empty");
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        check(threw, "existing empty directory blocks run");
+    }, passed, failed);
+
+    run_test("WP6.2 Output isolation: existing non-empty directory with artifacts blocks run", []() {
+        TempDir temp;
+        std::filesystem::create_directories(temp.path / "out_partial");
+        std::ofstream traj(temp.path / "out_partial" / "trajectory_some_task.json");
+        traj << "{}";
+
+        FakeLLMClient llm;
+        llm.enqueue_response(make_direct("done"));
+        HarnessRunner runner(llm, make_config(temp.path / "ws"));
+        BatchRunner batch(runner);
+        batch.set_dataset_info({"ogk-core", "1.0.0"});
+
+        const auto tasks = std::vector{make_task("iso_test", EvalType::Keyword, "done")};
+
+        bool threw = false;
+        try {
+            batch.run(tasks, temp.path / "out_partial");
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        check(threw, "directory with existing trajectory blocks run");
+    }, passed, failed);
+
+    run_test("WP6.2 Manifest: all required fields present", []() {
+        TempDir temp;
+        FakeLLMClient llm;
+        llm.enqueue_response(make_direct("done"));
+        HarnessRunner runner(llm, make_config(temp.path / "ws"));
+        BatchRunner batch(runner);
+        batch.set_dataset_info({"ogk-core", "1.0.0"});
+
+        const auto tasks = std::vector{make_task("manifest_test", EvalType::Keyword, "done")};
+        batch.run(tasks, temp.path / "out_manifest");
+
+        std::ifstream in(temp.path / "out_manifest" / "run_manifest.json");
+        check(in.good(), "manifest file exists");
+        json manifest = json::parse(in);
+
+        check(manifest["schema_version"] == 1, "schema_version");
+        check(!manifest["run_id"].get<std::string>().empty(), "run_id");
+        check(!manifest["started_at"].get<std::string>().empty(), "started_at");
+        check(manifest["dataset"].is_object(), "dataset object");
+        check(manifest["dataset"]["dataset_id"] == "ogk-core", "dataset_id");
+        check(manifest["dataset"]["version"] == "1.0.0", "dataset version");
+        check(manifest["dataset"]["task_count"] == 1, "task_count");
+        check(manifest["dataset"]["tasks_hash"].is_string(), "tasks_hash");
+        check(manifest["model"]["configured"] == "fake-model", "model configured");
+        check(manifest["agent_config"]["max_steps"] == 10, "max_steps");
+        check(manifest["agent_config"]["max_tool_calls"] == 20, "max_tool_calls");
+        check(manifest["agent_config"]["chat_options"]["temperature"].is_null(), "temperature null");
+        check(manifest["agent_config"]["chat_options"]["seed"].is_null(), "seed null");
+        check(manifest["agent_config"]["chat_options"]["top_p"].is_null(), "top_p null");
+        check(manifest["agent_config"]["chat_options"]["num_ctx"].is_null(), "num_ctx null");
+        check(manifest["agent_config"]["chat_options"]["max_tokens"].is_null(), "max_tokens null");
+        check(manifest["agent_config"]["chat_options"]["stop"].is_array(), "stop array");
+        check(manifest["agent_config"]["loop"]["generic_warning"] == 3, "loop warning");
+        check(manifest["agent_config"]["context_warning_ratio"] == 0.8, "context warning ratio");
+        check(manifest["tools"]["allowlist"].is_array(), "tools allowlist");
+        check(manifest["skills"]["directory"] == "skills", "skills directory");
+        check(manifest["skills"]["count"].is_number(), "skills count");
+        check(manifest["skills"]["fingerprint"].is_string(), "skills fingerprint");
+        check(manifest["git_commit"].is_null() || manifest["git_commit"].is_string(), "git_commit null or string");
+        check(manifest["platform"]["os"].is_string(), "platform os");
+        check(manifest["platform"]["arch"].is_string(), "platform arch");
+        check(!manifest.contains("base_url"), "no base_url in manifest");
+    }, passed, failed);
+
+    run_test("WP6.2 Manifest: run_id matches explicit run_id", []() {
+        TempDir temp;
+        FakeLLMClient llm;
+        llm.enqueue_response(make_direct("done"));
+        HarnessConfig config = make_config(temp.path / "ws");
+        config.run_id = "exp-manifest-run";
+        HarnessRunner runner(llm, config);
+        BatchRunner batch(runner);
+        batch.set_dataset_info({"ogk-core", "1.0.0"});
+
+        const auto tasks = std::vector{make_task("manifest_test", EvalType::Keyword, "done")};
+        batch.run(tasks, temp.path / "out_manifest");
+
+        std::ifstream in(temp.path / "out_manifest" / "run_manifest.json");
+        json manifest = json::parse(in);
+        check(manifest["run_id"] == "exp-manifest-run", "manifest run_id matches explicit");
+    }, passed, failed);
+
+    run_test("WP6.2 Manifest: tasks_hash stable for same input", []() {
+        TempDir temp;
+        FakeLLMClient llm;
+        llm.enqueue_response(make_direct("done"));
+        HarnessRunner runner(llm, make_config(temp.path / "ws"));
+        BatchRunner batch(runner);
+        batch.set_dataset_info({"ogk-core", "1.0.0"});
+
+        const auto tasks = std::vector{make_task("hash_test", EvalType::Keyword, "done")};
+        batch.run(tasks, temp.path / "out1");
+
+        std::ifstream in1(temp.path / "out1" / "run_manifest.json");
+        json manifest1 = json::parse(in1);
+        const std::string hash1 = manifest1["dataset"]["tasks_hash"].get<std::string>();
+
+        FakeLLMClient llm2;
+        llm2.enqueue_response(make_direct("done"));
+        HarnessRunner runner2(llm2, make_config(temp.path / "ws"));
+        BatchRunner batch2(runner2);
+        batch2.set_dataset_info({"ogk-core", "1.0.0"});
+
+        batch2.run(tasks, temp.path / "out2");
+
+        std::ifstream in2(temp.path / "out2" / "run_manifest.json");
+        json manifest2 = json::parse(in2);
+        const std::string hash2 = manifest2["dataset"]["tasks_hash"].get<std::string>();
+
+        check(hash1 == hash2, "tasks_hash stable across runs");
+    }, passed, failed);
+
+    run_test("WP6.2 Manifest: tasks_hash changes when instruction changes", []() {
+        TempDir temp;
+        FakeLLMClient llm;
+        llm.enqueue_response(make_direct("done"));
+        HarnessRunner runner(llm, make_config(temp.path / "ws"));
+        BatchRunner batch(runner);
+        batch.set_dataset_info({"ogk-core", "1.0.0"});
+
+        const auto tasks1 = std::vector{make_task("hash_test", EvalType::Keyword, "done")};
+        batch.run(tasks1, temp.path / "out1");
+
+        std::ifstream in1(temp.path / "out1" / "run_manifest.json");
+        json manifest1 = json::parse(in1);
+        const std::string hash1 = manifest1["dataset"]["tasks_hash"].get<std::string>();
+
+        FakeLLMClient llm2;
+        llm2.enqueue_response(make_direct("done"));
+        HarnessRunner runner2(llm2, make_config(temp.path / "ws"));
+        BatchRunner batch2(runner2);
+        batch2.set_dataset_info({"ogk-core", "1.0.0"});
+
+        const auto tasks2 = std::vector{make_task("hash_test", EvalType::Keyword, "different instruction")};
+        batch2.run(tasks2, temp.path / "out2");
+
+        std::ifstream in2(temp.path / "out2" / "run_manifest.json");
+        json manifest2 = json::parse(in2);
+        const std::string hash2 = manifest2["dataset"]["tasks_hash"].get<std::string>();
+
+        check(hash1 != hash2, "tasks_hash differs when instruction changes");
+    }, passed, failed);
+
+    run_test("WP6.2 Manifest: skills fingerprint changes with content", []() {
+        TempDir temp;
+        std::filesystem::create_directories(temp.path / "skills1");
+        std::ofstream s1(temp.path / "skills1" / "skill1.md");
+        s1 << "---\nname: test\n---\ncontent one";
+
+        std::filesystem::create_directories(temp.path / "skills2");
+        std::ofstream s2(temp.path / "skills2" / "skill1.md");
+        s2 << "---\nname: test\n---\ncontent two";
+
+        FakeLLMClient llm;
+        llm.enqueue_response(make_direct("done"));
+
+        HarnessConfig config1 = make_config(temp.path / "ws");
+        config1.skills_directory = temp.path / "skills1";
+        HarnessRunner runner1(llm, config1);
+        BatchRunner batch1(runner1);
+        batch1.set_dataset_info({"ogk-core", "1.0.0"});
+        batch1.run({make_task("skill_test", EvalType::Keyword, "done")}, temp.path / "out1");
+
+        std::ifstream in1(temp.path / "out1" / "run_manifest.json");
+        json manifest1 = json::parse(in1);
+        const std::string fp1 = manifest1["skills"]["fingerprint"].get<std::string>();
+        check(manifest1["skills"]["count"] == 1, "skills count 1");
+
+        FakeLLMClient llm2;
+        llm2.enqueue_response(make_direct("done"));
+        HarnessConfig config2 = make_config(temp.path / "ws");
+        config2.skills_directory = temp.path / "skills2";
+        HarnessRunner runner2(llm2, config2);
+        BatchRunner batch2(runner2);
+        batch2.set_dataset_info({"ogk-core", "1.0.0"});
+        batch2.run({make_task("skill_test", EvalType::Keyword, "done")}, temp.path / "out2");
+
+        std::ifstream in2(temp.path / "out2" / "run_manifest.json");
+        json manifest2 = json::parse(in2);
+        const std::string fp2 = manifest2["skills"]["fingerprint"].get<std::string>();
+
+        check(fp1 != fp2, "fingerprint differs when skill content differs");
+    }, passed, failed);
+
+    run_test("WP6.2 Manifest: empty skills directory handled", []() {
+        TempDir temp;
+        std::filesystem::create_directories(temp.path / "empty_skills");
+
+        FakeLLMClient llm;
+        llm.enqueue_response(make_direct("done"));
+        HarnessConfig config = make_config(temp.path / "ws");
+        config.skills_directory = temp.path / "empty_skills";
+        HarnessRunner runner(llm, config);
+        BatchRunner batch(runner);
+        batch.set_dataset_info({"ogk-core", "1.0.0"});
+
+        batch.run({make_task("skill_test", EvalType::Keyword, "done")}, temp.path / "out_skills");
+
+        std::ifstream in(temp.path / "out_skills" / "run_manifest.json");
+        json manifest = json::parse(in);
+        check(manifest["skills"]["count"] == 0, "skills count 0");
+        check(manifest["skills"]["fingerprint"].is_string(), "fingerprint is string");
+        check(manifest["skills"]["fingerprint"].get<std::string>().rfind("fnv1a64:", 0) == 0,
+              "fingerprint has fnv1a64 prefix");
+    }, passed, failed);
+
+    run_test("WP6.2 Manifest: git_commit can be null", []() {
+        TempDir temp;
+        FakeLLMClient llm;
+        llm.enqueue_response(make_direct("done"));
+        HarnessRunner runner(llm, make_config(temp.path / "ws"));
+        BatchRunner batch(runner);
+        batch.set_dataset_info({"ogk-core", "1.0.0"});
+
+        batch.run({make_task("git_test", EvalType::Keyword, "done")}, temp.path / "out_git");
+
+        std::ifstream in(temp.path / "out_git" / "run_manifest.json");
+        json manifest = json::parse(in);
+        check(manifest["git_commit"].is_null() || manifest["git_commit"].is_string(),
+              "git_commit is null or string");
+    }, passed, failed);
+
+    run_test("WP6.2 Manifest: no base_url, API key, or secrets", []() {
+        TempDir temp;
+        FakeLLMClient llm;
+        llm.enqueue_response(make_direct("done"));
+        HarnessRunner runner(llm, make_config(temp.path / "ws"));
+        BatchRunner batch(runner);
+        batch.set_dataset_info({"ogk-core", "1.0.0"});
+
+        batch.run({make_task("secret_test", EvalType::Keyword, "done")}, temp.path / "out_secret");
+
+        std::ifstream in(temp.path / "out_secret" / "run_manifest.json");
+        json manifest = json::parse(in);
+        std::string manifest_str = manifest.dump();
+        check(manifest_str.find("base_url") == std::string::npos, "no base_url");
+        check(manifest_str.find("api_key") == std::string::npos, "no api_key");
+        check(manifest_str.find("secret") == std::string::npos, "no secret");
+        check(manifest_str.find("password") == std::string::npos, "no password");
+        check(manifest_str.find("token") == std::string::npos, "no token");
+    }, passed, failed);
+
+    run_test("WP6.2 Manifest: configured model not verified model", []() {
+        TempDir temp;
+        FakeLLMClient llm;
+        llm.enqueue_response(make_direct("done"));
+        HarnessConfig config = make_config(temp.path / "ws");
+        config.model = "configured-model-name";
+        HarnessRunner runner(llm, config);
+        BatchRunner batch(runner);
+        batch.set_dataset_info({"ogk-core", "1.0.0"});
+
+        batch.run({make_task("model_test", EvalType::Keyword, "done")}, temp.path / "out_model");
+
+        std::ifstream in(temp.path / "out_model" / "run_manifest.json");
+        json manifest = json::parse(in);
+        check(manifest["model"]["configured"] == "configured-model-name",
+              "manifest shows configured model name");
+        check(!manifest["model"].contains("verified"), "no verified model claim");
+    }, passed, failed);
+
     std::cout << "\nHarness tests: " << passed << " passed, " << failed << " failed\n";
     return failed == 0 ? 0 : 1;
 }
+

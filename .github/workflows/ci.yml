@@ -33,7 +33,7 @@ jobs:
             python3
 
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DOGK_BUILD_EXAMPLES=ON
 
       - name: Build
         run: cmake --build build --parallel 2

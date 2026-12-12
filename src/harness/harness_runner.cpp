@@ -72,17 +72,13 @@ private:
 };
 
 void validate_task_run_id(const std::string& task_id) {
-    if (task_id.empty() || task_id == "." || task_id == ".." ||
-        task_id.find('/') != std::string::npos ||
-        task_id.find('\\') != std::string::npos) {
+    if (!is_valid_workspace_id(task_id)) {
         throw std::invalid_argument("Invalid task id for workspace: '" + task_id + "'");
     }
 }
 
 void validate_run_id_value(const std::string& run_id) {
-    if (run_id == "." || run_id == ".." ||
-        run_id.find('/') != std::string::npos ||
-        run_id.find('\\') != std::string::npos) {
+    if (!is_valid_workspace_id(run_id)) {
         throw std::invalid_argument("Invalid run id for workspace: '" + run_id + "'");
     }
 }

@@ -1,4 +1,5 @@
 #include <ogk/harness/trajectory.hpp>
+#include <ogk/harness/task_definition.hpp>
 
 #include <cmath>
 #include <fstream>
@@ -180,6 +181,9 @@ std::string Trajectory::to_json_string() const {
 }
 
 void Trajectory::save_to_file(const std::filesystem::path& output_directory) const {
+    if (!is_valid_workspace_id(task_id)) {
+        throw std::invalid_argument("Invalid task id for trajectory filename: '" + task_id + "'");
+    }
     std::error_code ec;
     std::filesystem::create_directories(output_directory, ec);
     if (ec) {
