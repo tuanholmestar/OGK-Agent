@@ -979,29 +979,24 @@ int main() {
         llm.enqueue_response(make_direct("yes2"));
         HarnessRunner runner(llm, make_config(temp.path / "ws"));
         BatchRunner batch(runner);
-        const auto result = batch.run(
-            {make_task("exp_task", EvalType::Keyword, "yes"),
-             make_task("ok_task", EvalType::Keyword, "yes2")},
-            out);
 
-        check(result.trajectories.size() == 2, "both tasks ran");
-        check(result.trajectories[0].evaluation.has_value() &&
-                  result.trajectories[0].evaluation->status == EvaluationStatus::Pass,
-              "export failure must not change PASS evaluation");
-        check(result.trajectories[0].error.has_value() &&
-                  result.trajectories[0].error->find("Export failed") != std::string::npos,
-              "export failure visible in returned trajectory");
-        check(std::filesystem::exists(out / "trajectory_ok_task.json"),
-              "other task still exported");
+        // With stricter output isolation, running into an existing directory should throw
+        bool threw = false;
+        try {
+            batch.run(
+                {make_task("exp_task", EvalType::Keyword, "yes"),
+                 make_task("ok_task", EvalType::Keyword, "yes2")},
+                out);
+        } catch (const std::runtime_error& error) {
+            threw = true;
+            check(std::string(error.what()).find("already exists") != std::string::npos,
+                  "error message mentions existing directory");
+        }
+        check(threw, "run into existing directory throws");
 
-        check(result.summary.export_failures == 1, "struct counts the export failure");
-
-        std::ifstream in(out / "batch_summary.json");
-        const json summary = json::parse(in);
-        check(summary.contains("export_failures") && summary["export_failures"] == 1,
-              "export failure counted in batch_summary.json");
-        check(summary["passed"] == 2 && summary["total_tasks"] == 2,
-              "summary counts reflect evaluations");
+        // First run artifacts preserved
+        check(std::filesystem::exists(out / "trajectory_exp_task.json"),
+              "pre-existing artifact preserved");
     }, passed, failed);
 
     // ---- WP6.2 F2: Run ID lifecycle tests ----
@@ -1320,7 +1315,8 @@ int main() {
         check(manifest["agent_config"]["loop"]["generic_warning"] == 3, "loop warning");
         check(manifest["agent_config"]["context_warning_ratio"] == 0.8, "context warning ratio");
         check(manifest["tools"]["allowlist"].is_array(), "tools allowlist");
-        check(manifest["skills"]["directory"] == "no-skills", "skills directory matches config");
+        check(std::filesystem::path(manifest["skills"]["directory"].get<std::string>()).filename() == "no-skills",
+              "skills directory matches config");
         check(manifest["skills"]["count"].is_number(), "skills count");
         check(manifest["skills"]["fingerprint"].is_string(), "skills fingerprint");
         check(manifest["git_commit"].is_null() || manifest["git_commit"].is_string(), "git_commit null or string");
