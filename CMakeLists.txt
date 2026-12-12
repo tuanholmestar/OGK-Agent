@@ -63,6 +63,11 @@ add_library(ogk_agent
     src/agent/agent_config.cpp
     src/agent/tool_mapping.cpp
     src/agent/agent_loop.cpp
+    src/harness/task_definition.cpp
+    src/harness/evaluator.cpp
+    src/harness/trajectory.cpp
+    src/harness/harness_runner.cpp
+    src/harness/batch_runner.cpp
 )
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -92,6 +97,17 @@ endif()
 
 # Testing
 include(CTest)
+
+option(OGK_BUILD_EXAMPLES "Build Phase 5 benchmark example" OFF)
+if(OGK_BUILD_EXAMPLES)
+    add_executable(ogk_phase5_benchmark
+        examples/phase5_benchmark.cpp
+    )
+    target_link_libraries(ogk_phase5_benchmark
+        PRIVATE
+            ogk_agent
+    )
+endif()
 
 if(BUILD_TESTING)
 
@@ -140,6 +156,21 @@ if(BUILD_TESTING)
     add_test(
         NAME ogk_loop_detector_tests
         COMMAND ogk_loop_detector_tests
+    )
+
+    # Harness Tests (Phase 5)
+    add_executable(ogk_harness_tests
+        tests/harness_tests.cpp
+    )
+
+    target_link_libraries(ogk_harness_tests
+        PRIVATE
+            ogk_agent
+    )
+
+    add_test(
+        NAME ogk_harness_tests
+        COMMAND ogk_harness_tests
     )
 
     # MemoryStore Tests
