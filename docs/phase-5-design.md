@@ -10,7 +10,7 @@ No changes to Phase 1–4 public APIs except WP4.7 (`std::bad_alloc` propagation
 |---|---|
 | `task_definition.hpp/.cpp` | `TaskDefinition{id, description, instruction, eval_type, eval_script, max_steps}`, `TaskLoader` (array / `{"tasks":[...]}` / single object), `TaskLoadError{ParseError, ValidationError, DuplicateId, IoError}`. Id validation rejects empty, `.`, `..`, and characters outside `[A-Za-z0-9._-]`. |
 | `evaluation.hpp` | `EvaluationStatus{Pass, Fail, Error}`, `EvaluationResult{status, message, optional score}`, `EvaluationContext{final_response, Environment*}`. |
-| `evaluator.hpp/.cpp` | `Evaluator` interface; `KeywordEvaluator` (case-sensitive by default, score 1.0/0.0); `FunctionalEvaluator` DSL; `make_evaluator(EvalType)`. |
+| `evaluator.hpp/.cpp` | `Evaluator` interface; `KeywordEvaluator` (case-insensitive by default, score 1.0/0.0); `FunctionalEvaluator` DSL; `make_evaluator(EvalType)`. |
 | `trajectory.hpp/.cpp` | `ToolActionRecord`, `ToolResultRecord{executed/blocked/failed/not_executed}`, `StepRecord`, `Trajectory{schema_version=1}`, `to_json()`, `to_json_string()`, `save_to_file(dir)` → `trajectory_<task_id>.json`; `TrajectoryCollector` (`AgentObserver`). |
 | `harness_runner.hpp/.cpp` | `HarnessConfig{model, workspace_root, skills_directory, agent_config, tool_allowlist}`, `HarnessRunner::run_task`. |
 | `batch_runner.hpp/.cpp` | `BatchSummary`, `BatchResult`, `compute_batch_summary`, `batch_summary_to_json`, `BatchRunner::run(tasks, output_directory)`. |
@@ -41,8 +41,10 @@ Per task, in order:
 
 1. Validate task id; create isolated workspace `workspace_root/<task_id>`.
 2. Fresh `NativeEnvironment(workspace)`, `SQLiteMemoryStore(<workspace>/memory.db)`.
-3. Tools: Calculator, WriteFile, ReadFile, MemorySave, MemorySearch
-   (honouring `tool_allowlist` when non-empty).
+3. Tools: Calculator, WriteFile, ReadFile, MemorySave, MemorySearch.
+   (`ToolPolicy` denies tools not on its allowlist, so an empty
+   `tool_allowlist` config allows exactly these; a non-empty config
+   replaces the list.)
 4. SkillLoader/Selector/Injector, `LoopDetector` (thresholds from `agent_config`),
    `ToolResultSerializer`, fresh `AgentLoop`.
 5. `TrajectoryCollector` shared via `shared_ptr` + adapter observer

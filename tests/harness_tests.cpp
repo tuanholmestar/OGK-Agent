@@ -525,6 +525,24 @@ int main() {
         check(second.steps.size() == 1, "observer state must not accumulate across tasks");
     }, passed, failed);
 
+    run_test("HarnessRunner tool_allowlist excluding write_file blocks the tool", []() {
+        TempDir temp;
+        FakeLLMClient llm;
+        llm.enqueue_response(make_tool_call("write_file",
+            {{"path", "result.txt"}, {"content", "255"}, {"overwrite", true}}));
+        llm.enqueue_response(make_direct("done"));
+        HarnessConfig config = make_config(temp.path / "ws");
+        config.tool_allowlist = {"calculator"};
+        HarnessRunner runner(llm, config);
+
+        auto trajectory = runner.run_task(make_task(
+            "blocked_task", EvalType::Functional, "file_exists(\"result.txt\")"));
+        check(trajectory.steps[0].tool_results[0].status == ToolResultStatus::Blocked,
+              "denied tool must be Blocked");
+        check(trajectory.evaluation->status == EvaluationStatus::Fail,
+              "blocked write must fail functional evaluation");
+    }, passed, failed);
+
     run_test("HarnessRunner respects per-task max_steps", []() {
         TempDir temp;
         FakeLLMClient llm;

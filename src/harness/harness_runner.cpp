@@ -106,9 +106,13 @@ Trajectory HarnessRunner::run_task(const TaskDefinition& task) {
         ogk::infrastructure::SQLiteMemoryStore memory_store(workspace / "memory.db");
 
         ogk::tools::ToolPolicy tool_policy;
-        if (!config_.tool_allowlist.empty()) {
-            tool_policy.set_allowlist(config_.tool_allowlist);
-        }
+        // ToolPolicy denies every tool unless it is on the allowlist, so an
+        // empty config allowlist means "allow the tools registered below".
+        tool_policy.set_allowlist(config_.tool_allowlist.empty()
+                                      ? std::vector<std::string>{"calculator", "write_file",
+                                                                 "read_file", "memory_save",
+                                                                 "memory_search"}
+                                      : config_.tool_allowlist);
         ogk::tools::ToolRegistry tool_registry(std::move(tool_policy));
         tool_registry.register_tool(std::make_unique<ogk::tools::CalculatorTool>());
         tool_registry.register_tool(std::make_unique<ogk::tools::WriteFileTool>(environment));
