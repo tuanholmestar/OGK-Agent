@@ -17,9 +17,13 @@
 #include <ogk/tools/tool_result_serializer.hpp>
 #include <ogk/tools/write_file_tool.hpp>
 
+#include <atomic>
 #include <chrono>
+#include <iomanip>
 #include <memory>
 #include <new>
+#include <random>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -75,15 +79,61 @@ void validate_task_run_id(const std::string& task_id) {
     }
 }
 
+void validate_run_id_value(const std::string& run_id) {
+    if (run_id == "." || run_id == ".." ||
+        run_id.find('/') != std::string::npos ||
+        run_id.find('\\') != std::string::npos) {
+        throw std::invalid_argument("Invalid run id for workspace: '" + run_id + "'");
+    }
+}
+
 } // namespace
 
+std::string generate_run_id() {
+    static std::atomic<unsigned long long> counter{0};
+    const auto milliseconds =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+            .count();
+    thread_local std::mt19937 random_engine{std::random_device{}()};
+    std::ostringstream out;
+    out << "run-" << milliseconds << '-' << counter.fetch_add(1) << '-'
+        << std::hex << std::setw(8) << std::setfill('0') << random_engine();
+    return out.str();
+}
+
 HarnessRunner::HarnessRunner(ogk::llm::LLMClient& llm_client, HarnessConfig config)
-    : llm_client_(llm_client), config_(std::move(config)) {}
+    : llm_client_(llm_client), config_(std::move(config)) {
+    if (!config_.run_id.empty()) {
+        validate_run_id_value(config_.run_id);
+        run_id_override_ = config_.run_id;
+    }
+}
+
+void HarnessRunner::set_run_id(std::string run_id) {
+    if (run_id.empty()) {
+        run_id_override_.reset();
+        return;
+    }
+    validate_run_id_value(run_id);
+    run_id_override_ = std::move(run_id);
+}
+
+bool HarnessRunner::has_explicit_run_id() const noexcept {
+    return run_id_override_.has_value();
+}
+
+const std::optional<std::string>& HarnessRunner::run_id_override() const noexcept {
+    return run_id_override_;
+}
 
 Trajectory HarnessRunner::run_task(const TaskDefinition& task) {
     validate_task_run_id(task.id);
 
-    const std::filesystem::path workspace = config_.workspace_root / task.id;
+    const std::string effective_run_id =
+        run_id_override_.has_value() ? *run_id_override_ : generate_run_id();
+    const std::filesystem::path workspace =
+        config_.workspace_root / effective_run_id / task.id;
     std::error_code ec;
     std::filesystem::create_directories(workspace, ec);
     if (ec) {

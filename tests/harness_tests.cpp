@@ -474,7 +474,9 @@ int main() {
         TempDir temp;
         FakeLLMClient llm;
         llm.enqueue_response(make_direct("The answer is 255"));
-        HarnessRunner runner(llm, make_config(temp.path / "ws"));
+        HarnessConfig config = make_config(temp.path / "ws");
+        config.run_id = "run-fixed";
+        HarnessRunner runner(llm, config);
 
         auto trajectory = runner.run_task(make_task("task_001", EvalType::Keyword, "255"));
         check(trajectory.success, "trajectory success");
@@ -485,7 +487,8 @@ int main() {
               "evaluation pass");
         check(trajectory.total_time_ms.has_value(), "total time recorded");
         check(trajectory.steps.size() == 1, "one step");
-        check(std::filesystem::exists(temp.path / "ws" / "task_001"), "workspace created");
+        check(std::filesystem::exists(temp.path / "ws" / "run-fixed" / "task_001"),
+              "workspace created under run id");
     }, passed, failed);
 
     run_test("HarnessRunner functional task via write_file tool", []() {
@@ -791,6 +794,8 @@ int main() {
               "export failure visible in returned trajectory");
         check(std::filesystem::exists(out / "trajectory_ok_task.json"),
               "other task still exported");
+
+        check(result.summary.export_failures == 1, "struct counts the export failure");
 
         std::ifstream in(out / "batch_summary.json");
         const json summary = json::parse(in);

@@ -115,6 +115,7 @@ nlohmann::json batch_summary_to_json(const BatchSummary& summary) {
     out["average_llm_latency_ms"] = optional_double(summary.average_llm_latency_ms);
     out["total_tokens"] = optional_long_long(summary.total_tokens);
     out["tasks_with_token_usage"] = summary.tasks_with_token_usage;
+    out["export_failures"] = summary.export_failures;
     return out;
 }
 
@@ -134,43 +135,63 @@ BatchResult BatchRunner::run(
     BatchResult result;
     result.trajectories.reserve(tasks.size());
 
-    for (const auto& task : tasks) {
-        Trajectory trajectory;
-        try {
-            trajectory = runner_.run_task(task);
-        } catch (const std::bad_alloc&) {
-            throw;
-        } catch (const std::exception& error) {
-            trajectory = make_error_trajectory(task, runner_.model(), error.what());
-        }
-
-        try {
-            trajectory.save_to_file(output_directory);
-        } catch (const std::bad_alloc&) {
-            throw;
-        } catch (const std::exception& error) {
-            const std::string note = std::string("Export failed: ") + error.what();
-            trajectory.error = trajectory.error.has_value()
-                ? *trajectory.error + "; " + note
-                : note;
-        }
-
-        result.trajectories.push_back(std::move(trajectory));
+    const std::optional<std::string> saved_run_id = runner_.run_id_override();
+    const bool restore_run_id = !saved_run_id.has_value();
+    if (restore_run_id) {
+        runner_.set_run_id(generate_run_id());
     }
 
-    result.summary = compute_batch_summary(result.trajectories);
+    std::size_t export_failures = 0;
+    try {
+        for (const auto& task : tasks) {
+            Trajectory trajectory;
+            try {
+                trajectory = runner_.run_task(task);
+            } catch (const std::bad_alloc&) {
+                throw;
+            } catch (const std::exception& error) {
+                trajectory = make_error_trajectory(task, runner_.model(), error.what());
+            }
 
-    const std::filesystem::path summary_path = output_directory / "batch_summary.json";
-    std::ofstream output(summary_path, std::ios::binary | std::ios::trunc);
-    if (!output) {
-        throw std::runtime_error("Cannot open batch summary file '" +
-                                 summary_path.string() + "'");
+            try {
+                trajectory.save_to_file(output_directory);
+            } catch (const std::bad_alloc&) {
+                throw;
+            } catch (const std::exception& error) {
+                ++export_failures;
+                const std::string note = std::string("Export failed: ") + error.what();
+                trajectory.error = trajectory.error.has_value()
+                    ? *trajectory.error + "; " + note
+                    : note;
+            }
+
+            result.trajectories.push_back(std::move(trajectory));
+        }
+
+        result.summary = compute_batch_summary(result.trajectories);
+        result.summary.export_failures = export_failures;
+
+        const std::filesystem::path summary_path = output_directory / "batch_summary.json";
+        std::ofstream output(summary_path, std::ios::binary | std::ios::trunc);
+        if (!output) {
+            throw std::runtime_error("Cannot open batch summary file '" +
+                                     summary_path.string() + "'");
+        }
+        output << batch_summary_to_json(result.summary).dump(
+            -1, ' ', false, nlohmann::json::error_handler_t::replace);
+        if (!output) {
+            throw std::runtime_error("Failed to write batch summary file '" +
+                                     summary_path.string() + "'");
+        }
+    } catch (...) {
+        if (restore_run_id) {
+            runner_.set_run_id(saved_run_id.value_or(""));
+        }
+        throw;
     }
-    output << batch_summary_to_json(result.summary).dump(
-        -1, ' ', false, nlohmann::json::error_handler_t::replace);
-    if (!output) {
-        throw std::runtime_error("Failed to write batch summary file '" +
-                                 summary_path.string() + "'");
+
+    if (restore_run_id) {
+        runner_.set_run_id("");
     }
 
     return result;
