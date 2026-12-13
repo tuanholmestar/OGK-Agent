@@ -17,6 +17,9 @@ enum class EvalType {
 
 [[nodiscard]] std::string to_string(EvalType type);
 
+[[nodiscard]] bool is_valid_workspace_id(std::string_view id);
+
+
 struct TaskDefinition {
     std::string id;
     std::string description;
@@ -24,6 +27,8 @@ struct TaskDefinition {
     EvalType eval_type = EvalType::Functional;
     std::string eval_script;
     int max_steps = 10;
+
+    [[nodiscard]] nlohmann::json to_json() const;
 };
 
 class TaskLoadError final : public std::runtime_error {

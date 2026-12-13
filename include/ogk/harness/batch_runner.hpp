@@ -2,12 +2,14 @@
 
 #include <ogk/harness/harness_runner.hpp>
 #include <ogk/harness/trajectory.hpp>
+#include <ogk/harness/task_definition.hpp>
 
 #include <nlohmann/json.hpp>
 
 #include <cstddef>
 #include <filesystem>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace ogk::harness {
@@ -31,12 +33,19 @@ struct BatchResult {
     BatchSummary summary;
 };
 
+struct DatasetInfo {
+    std::string dataset_id;
+    std::string version;
+};
+
 [[nodiscard]] BatchSummary compute_batch_summary(const std::vector<Trajectory>& trajectories);
 [[nodiscard]] nlohmann::json batch_summary_to_json(const BatchSummary& summary);
 
 class BatchRunner final {
 public:
     explicit BatchRunner(HarnessRunner& runner);
+
+    void set_dataset_info(DatasetInfo info);
 
     [[nodiscard]] BatchResult run(
         const std::vector<TaskDefinition>& tasks,
@@ -45,6 +54,7 @@ public:
 
 private:
     HarnessRunner& runner_;
+    std::optional<DatasetInfo> dataset_info_;
 };
 
 } // namespace ogk::harness

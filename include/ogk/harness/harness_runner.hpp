@@ -42,6 +42,10 @@ public:
         return config_.model;
     }
 
+    [[nodiscard]] const HarnessConfig& config() const noexcept {
+        return config_;
+    }
+
 private:
     ogk::llm::LLMClient& llm_client_;
     HarnessConfig config_;
