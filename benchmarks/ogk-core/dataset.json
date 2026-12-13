@@ -24,7 +24,7 @@
       "description": "Simple arithmetic calculation",
       "instruction": "Calculate 123 * 456 + 789 and reply with the result.",
       "eval_type": "keyword",
-      "eval_script": "56088+789",
+      "eval_script": "56877",
       "max_steps": 3
     },
     {
@@ -61,11 +61,11 @@
     },
     {
       "id": "transform-copy",
-      "description": "Read a file, transform content, write new file",
-      "instruction": "Read the file source.txt, convert its content to uppercase, and write to target.txt",
+      "description": "Create a file, transform its content, write new file",
+      "instruction": "First create a file named source.txt containing exactly: hello from source. Then read source.txt, convert its content to uppercase, and write the result to a new file named target.txt.",
       "eval_type": "functional",
       "eval_script": "file_equals(\"target.txt\", \"HELLO FROM SOURCE\")",
-      "max_steps": 5
+      "max_steps": 8
     },
     {
       "id": "memory-two-facts",
@@ -77,11 +77,11 @@
     },
     {
       "id": "conditional-fix",
-      "description": "Read status file and fix if needed",
-      "instruction": "Read the file status.txt. If it contains 'ERROR', overwrite it with 'FIXED'. If it contains 'OK', leave it unchanged. The file initially contains 'ERROR'.",
+      "description": "Create a status file, then fix it if needed",
+      "instruction": "First create a file named status.txt containing exactly: ERROR. Then read status.txt. If it contains 'ERROR', overwrite it with 'FIXED'. If it contains 'OK', leave it unchanged.",
       "eval_type": "functional",
       "eval_script": "file_equals(\"status.txt\", \"FIXED\")",
-      "max_steps": 5
+      "max_steps": 8
     },
     {
       "id": "report-builder",
@@ -93,11 +93,11 @@
     },
     {
       "id": "journal-synthesis",
-      "description": "Recall two memories and create journal entry",
-      "instruction": "Search memory for tag 'meeting' and tag 'decision'. Write a journal entry journal.txt that includes both retrieved facts.",
+      "description": "Store two memories, recall them, and create journal entry",
+      "instruction": "First save the fact 'The Q3 budget was approved' with tag 'meeting', and save the fact 'Decision: launch the project in October' with tag 'decision'. Then search memory for tag 'meeting' and tag 'decision', and write a journal entry named journal.txt that includes both facts you saved.",
       "eval_type": "functional",
       "eval_script": "file_contains(\"journal.txt\", \"Q3 budget\") && file_contains(\"journal.txt\", \"approved\")",
-      "max_steps": 8
+      "max_steps": 10
     }
   ]
 }

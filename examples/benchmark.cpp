@@ -4,6 +4,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -32,6 +33,10 @@ int main(int argc, char* argv[]) {
     try {
         tasks = ogk::harness::TaskLoader::load_from_file(dataset_path);
         std::cout << "Loaded " << tasks.size() << " tasks from " << dataset_path << '\n';
+        if (tasks.empty()) {
+            std::cerr << "Dataset contains no tasks: " << dataset_path << '\n';
+            return 2;
+        }
     } catch (const ogk::harness::TaskLoadError& error) {
         std::cerr << "Failed to load tasks: " << error.what() << '\n';
         return 2;
@@ -53,10 +58,21 @@ int main(int argc, char* argv[]) {
     ogk::harness::BatchRunner batch_runner(runner);
 
     std::ifstream dataset_file(dataset_path);
-    nlohmann::json dataset_json = nlohmann::json::parse(dataset_file);
+    if (!dataset_file) {
+        std::cerr << "Failed to open dataset file: " << dataset_path << '\n';
+        return 2;
+    }
+    nlohmann::json dataset_json;
+    try {
+        dataset_json = nlohmann::json::parse(dataset_file);
+    } catch (const std::exception& error) {
+        std::cerr << "Failed to parse dataset file '" << dataset_path << "': " << error.what() << '\n';
+        return 2;
+    }
     std::string dataset_id = "unknown";
     std::string dataset_version = "unknown";
-    if (dataset_json.contains("dataset")) {
+    if (dataset_json.is_object() && dataset_json.contains("dataset") &&
+        dataset_json["dataset"].is_object()) {
         dataset_id = dataset_json["dataset"].value("dataset_id", "unknown");
         dataset_version = dataset_json["dataset"].value("version", "unknown");
     }

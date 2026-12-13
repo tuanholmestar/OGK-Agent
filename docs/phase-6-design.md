@@ -138,15 +138,15 @@ No other labels are permitted.
 
 ### 3.2 Guard Rules
 
-1. **Output directory must be new** — `BatchRunner::run()` rejects an output directory that already exists and is not empty
+1. **Output directory must not exist yet** — `BatchRunner::run()` rejects an output directory that already exists, even if it is empty
 2. **No overwrites** — existing artifacts are never deleted or overwritten
-3. **Race-safe** — uses `std::filesystem::create_directory()` on the final output directory after creating parents
-4. **Comprehensive check** — any existing file (trajectory, summary, manifest) blocks the run
+3. **Race-safe** — uses `std::filesystem::create_directory()` on the final output directory after creating parents, so concurrent runs targeting the same directory cannot both proceed
+4. **Caller picks a fresh path** — because any existing directory blocks the run, the caller must choose a new, unused output directory per run
 
 ### 3.3 Error Behavior
 
 Throws `std::runtime_error` with message:
-> "Output directory '...' already exists and is not empty. Choose a new output directory to avoid overwriting previous run artifacts."
+> "Output directory '...' already exists. Choose a new output directory to avoid overwriting previous run artifacts."
 
 ### 3.4 Caller Responsibility
 

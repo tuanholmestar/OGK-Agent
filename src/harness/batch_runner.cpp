@@ -114,19 +114,34 @@ std::string git_commit_from_define() {
 #endif
 }
 
+std::vector<std::filesystem::path> list_skill_files(const std::filesystem::path& skills_directory) {
+    std::vector<std::filesystem::path> files;
+    std::error_code ec;
+    const std::filesystem::directory_iterator begin(skills_directory, ec);
+    if (ec) {
+        return files;
+    }
+    for (auto it = begin; it != std::filesystem::directory_iterator{}; it.increment(ec)) {
+        if (ec) {
+            break;
+        }
+        std::error_code entry_ec;
+        if (it->is_regular_file(entry_ec) && it->path().extension() == ".md") {
+            files.push_back(it->path());
+        }
+    }
+    std::sort(files.begin(), files.end());
+    return files;
+}
+
 std::string skills_fingerprint(const std::filesystem::path& skills_directory) {
     std::vector<std::pair<std::string, std::string>> skills;
-    std::error_code ec;
-    if (std::filesystem::exists(skills_directory, ec)) {
-        for (const auto& entry : std::filesystem::directory_iterator(skills_directory, ec)) {
-            if (entry.is_regular_file(ec) && entry.path().extension() == ".md") {
-                std::ifstream input(entry.path(), std::ios::binary);
-                if (input) {
-                    std::string content((std::istreambuf_iterator<char>(input)),
-                                        std::istreambuf_iterator<char>());
-                    skills.emplace_back(entry.path().filename().string(), content);
-                }
-            }
+    for (const auto& file : list_skill_files(skills_directory)) {
+        std::ifstream input(file, std::ios::binary);
+        if (input) {
+            std::string content((std::istreambuf_iterator<char>(input)),
+                                std::istreambuf_iterator<char>());
+            skills.emplace_back(file.filename().string(), content);
         }
     }
     std::sort(skills.begin(), skills.end(),
@@ -142,16 +157,7 @@ std::string skills_fingerprint(const std::filesystem::path& skills_directory) {
 }
 
 std::size_t skills_count(const std::filesystem::path& skills_directory) {
-    std::size_t count = 0;
-    std::error_code ec;
-    if (std::filesystem::exists(skills_directory, ec)) {
-        for (const auto& entry : std::filesystem::directory_iterator(skills_directory, ec)) {
-            if (entry.is_regular_file(ec) && entry.path().extension() == ".md") {
-                ++count;
-            }
-        }
-    }
-    return count;
+    return list_skill_files(skills_directory).size();
 }
 
 std::string tasks_hash(const std::vector<TaskDefinition>& tasks) {
@@ -190,38 +196,33 @@ nlohmann::json loop_config_to_json(const ogk::agent::LoopDetectorConfig& loop) {
     return out;
 }
 
-bool output_directory_is_clean(const std::filesystem::path& output_directory) {
-    std::error_code ec;
-    if (!std::filesystem::exists(output_directory, ec)) {
-        return true;
-    }
-    if (!std::filesystem::is_directory(output_directory, ec)) {
-        return false;
-    }
-    for (const auto& entry : std::filesystem::directory_iterator(output_directory, ec)) {
-        (void)entry;
-        return false;
-    }
-    return true;
-}
-
+// Returns true when the directory was created. Returns false when the path
+// already exists (the caller reports the collision). Throws runtime_error
+// for other filesystem failures, preserving the error_code message.
+// Creating the final directory with create_directory() keeps this race-safe:
+// exactly one concurrent caller can succeed for a given path.
 bool try_create_output_directory(const std::filesystem::path& output_directory) {
     std::error_code ec;
-    std::filesystem::path parent = output_directory.parent_path();
+    const std::filesystem::path parent = output_directory.parent_path();
     if (!parent.empty()) {
         std::filesystem::create_directories(parent, ec);
         if (ec) {
-            return false;
+            throw std::runtime_error("Cannot create parent directory '" + parent.string() +
+                                     "': " + ec.message());
         }
     }
-    bool created = std::filesystem::create_directory(output_directory, ec);
-    if (!created) {
-        if (!ec) {
-            return false;
-        }
+    if (std::filesystem::create_directory(output_directory, ec)) {
+        return true;
+    }
+    // create_directory() may return false without setting ec on some
+    // platforms when the path already exists, so probe for existence
+    // instead of relying on a specific error code.
+    std::error_code exists_ec;
+    if (std::filesystem::exists(output_directory, exists_ec)) {
         return false;
     }
-    return true;
+    throw std::runtime_error("Cannot create output directory '" + output_directory.string() +
+                             "': " + (ec ? ec.message() : std::string("unknown error")));
 }
 
 } // namespace
@@ -339,9 +340,7 @@ BatchResult BatchRunner::run(
 
     const std::optional<std::string> saved_run_id = runner_.run_id_override();
     const bool restore_run_id = !saved_run_id.has_value();
-    if (restore_run_id) {
-        runner_.set_run_id(run_id);
-    } else if (*saved_run_id != run_id) {
+    if (!saved_run_id.has_value() || *saved_run_id != run_id) {
         runner_.set_run_id(run_id);
     }
 

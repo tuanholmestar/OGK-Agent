@@ -235,4 +235,3 @@ nlohmann::json TaskDefinition::to_json() const {
 }
 
 } // namespace ogk::harness
-

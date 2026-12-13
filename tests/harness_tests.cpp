@@ -18,6 +18,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -129,7 +130,13 @@ public:
         queue_.push_back(Queued{{}, std::move(error)});
     }
 
+    // Test-only seam: invoked at the start of every chat() call.
+    std::function<void()> chat_hook;
+
     ogk::llm::ChatResponse chat(const ogk::llm::ChatRequest&) override {
+        if (chat_hook) {
+            chat_hook();
+        }
         if (queue_.empty()) {
             throw std::runtime_error("FakeLLMClient queue is empty");
         }
@@ -969,7 +976,7 @@ int main() {
         }
     }, passed, failed);
 
-    run_test("WP6.1.4: export failure visible in summary and keeps evaluation semantics", []() {
+    run_test("WP6.2 Output isolation: existing directory throws and preserves artifacts", []() {
         TempDir temp;
         const auto out = temp.path / "out";
         std::filesystem::create_directories(out / "trajectory_exp_task.json");
@@ -997,6 +1004,60 @@ int main() {
         // First run artifacts preserved
         check(std::filesystem::exists(out / "trajectory_exp_task.json"),
               "pre-existing artifact preserved");
+    }, passed, failed);
+
+    run_test("WP6.1.4: export failure visible in summary and keeps evaluation semantics", []() {
+        TempDir temp;
+        const auto out = temp.path / "out";
+
+        FakeLLMClient llm;
+        llm.enqueue_response(make_direct("yes"));
+        llm.enqueue_response(make_direct("yes2"));
+
+        // Deterministically force the first task's trajectory export to fail:
+        // during the first LLM call, create a directory at the path where
+        // BatchRunner will later write trajectory_exp_task.json. Opening that
+        // path as a file then fails on both Windows and Linux, without
+        // relying on permission bits or any production test seam.
+        bool blocked = false;
+        llm.chat_hook = [&]() {
+            if (!blocked) {
+                blocked = true;
+                std::filesystem::create_directories(out / "trajectory_exp_task.json");
+            }
+        };
+
+        HarnessRunner runner(llm, make_config(temp.path / "ws"));
+        BatchRunner batch(runner);
+        const auto result = batch.run(
+            {make_task("exp_task", EvalType::Keyword, "yes"),
+             make_task("ok_task", EvalType::Keyword, "yes2")},
+            out);
+
+        check(blocked, "export-blocking directory was created during the run");
+        check(result.trajectories.size() == 2, "both tasks ran");
+        check(result.trajectories[0].evaluation.has_value() &&
+                  result.trajectories[0].evaluation->status == EvaluationStatus::Pass,
+              "export failure must not change PASS evaluation");
+        check(result.trajectories[0].error.has_value() &&
+                  result.trajectories[0].error->find("Export failed") != std::string::npos,
+              "export failure visible in returned trajectory");
+        check(!result.trajectories[1].error.has_value() ||
+                  result.trajectories[1].error->find("Export failed") == std::string::npos,
+              "second task has no export failure");
+        check(std::filesystem::exists(out / "trajectory_ok_task.json"),
+              "other task still exported");
+
+        check(result.summary.export_failures == 1, "struct counts the export failure");
+        check(result.summary.passed == 2 && result.summary.total_tasks == 2,
+              "summary counts reflect evaluations");
+
+        std::ifstream in(out / "batch_summary.json");
+        const json summary = json::parse(in);
+        check(summary.contains("export_failures") && summary["export_failures"] == 1,
+              "export failure counted in batch_summary.json");
+        check(summary["passed"] == 2 && summary["total_tasks"] == 2,
+              "serialized summary counts reflect evaluations");
     }, passed, failed);
 
     // ---- WP6.2 F2: Run ID lifecycle tests ----
@@ -1536,4 +1597,3 @@ int main() {
     std::cout << "\nHarness tests: " << passed << " passed, " << failed << " failed\n";
     return failed == 0 ? 0 : 1;
 }
-
