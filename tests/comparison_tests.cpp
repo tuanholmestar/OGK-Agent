@@ -249,6 +249,34 @@ RunSpec single_task_run(const std::string& status, const std::string& run_id) {
     return run;
 }
 
+// Two-task run (task-a, task-b) with an explicit summary, for
+// export-failure comparability tests. Counts match the loaded
+// trajectories unless overridden by the caller.
+RunSpec two_task_run(const std::string& run_id, double average_task_time_ms,
+                     long long export_failures, bool include_export_field = true,
+                     const std::string& second_status = "PASS") {
+    RunSpec run;
+    run.manifest = make_manifest(2, run_id);
+    TrajSpec first;
+    first.task_id = "task-a";
+    TrajSpec second;
+    second.task_id = "task-b";
+    second.status = second_status;
+    run.trajectories = {make_trajectory(first), make_trajectory(second)};
+    json summary = json{{"total_tasks", 2},
+                        {"passed", second_status == "PASS" ? 2 : 1},
+                        {"failed", second_status == "PASS" ? 0 : 1},
+                        {"errors", 0},
+                        {"average_task_time_ms", average_task_time_ms},
+                        {"average_llm_latency_ms", 200.0},
+                        {"total_tokens", 5000}};
+    if (include_export_field) {
+        summary["export_failures"] = export_failures;
+    }
+    run.summary_override = std::move(summary);
+    return run;
+}
+
 void expect_comparison_error(const std::filesystem::path& baseline,
                              const std::filesystem::path& candidate,
                              const ComparisonThresholds& thresholds = {}) {
@@ -996,6 +1024,119 @@ int main() {
                   "metric not evaluated: " + metric.name);
         }
         check(comparison_exit_code(report) == 0, "no verdict from unknown task set");
+    }, passed, failed);
+
+    run_test("equal counts but baseline export failure blocks comparability", []() {
+        TempDir temp;
+        RunSpec baseline = two_task_run("run-base", 1000.0, 1);
+        RunSpec candidate = two_task_run("run-cand", 2000.0, 0);
+        const auto [base, cand] = make_pair(temp.path, baseline, candidate);
+        const ComparisonReport report = compare_runs(base, cand);
+        check(!report.task_sets_comparable, "export failure blocks comparability");
+        check(report.task_set_comparability_note.find("cannot be confirmed") !=
+                  std::string::npos,
+              "note explains unconfirmable task set");
+        check(report.task_set_comparability_note.find("baseline") != std::string::npos,
+              "note identifies baseline");
+        check(report.task_set_comparability_note.find("export_failures=1") !=
+                  std::string::npos,
+              "note includes baseline failure count");
+        check(report.task_set_comparability_note.find("candidate") == std::string::npos,
+              "candidate not blamed");
+        for (const auto& metric : report.performance) {
+            check(!metric.evaluated && !metric.regression,
+                  "metric not evaluated: " + metric.name);
+            check(metric.delta.has_value() && metric.delta_percent.has_value(),
+                  "reference delta retained: " + metric.name);
+        }
+        check(near(*metric_by_name(report, "average_task_time_ms").delta_percent, 100.0),
+              "reference +100% visible but not a verdict");
+        check(comparison_exit_code(report) == 0, "no performance verdict");
+        const json reparsed = json::parse(comparison_report_to_json(report).dump());
+        check(reparsed["task_set_comparability"].value("comparable", true) == false,
+              "json comparable=false");
+        check(reparsed["task_set_comparability"]
+                  .value("note", std::string())
+                  .find("export_failures=1") != std::string::npos,
+              "json note cites export failure");
+        const std::string text = comparison_report_to_text(report);
+        check(text.find("NOT COMPARABLE") != std::string::npos, "text flags comparability");
+        check(text.find("export_failures=1") != std::string::npos, "text cites count");
+    }, passed, failed);
+
+    run_test("equal counts but candidate export failure blocks comparability", []() {
+        TempDir temp;
+        RunSpec baseline = two_task_run("run-base", 1000.0, 0);
+        RunSpec candidate = two_task_run("run-cand", 2000.0, 2);
+        const auto [base, cand] = make_pair(temp.path, baseline, candidate);
+        const ComparisonReport report = compare_runs(base, cand);
+        check(!report.task_sets_comparable, "candidate export failure blocks");
+        check(report.task_set_comparability_note.find("candidate") != std::string::npos,
+              "note identifies candidate");
+        check(report.task_set_comparability_note.find("export_failures=2") !=
+                  std::string::npos,
+              "note includes candidate failure count");
+        check(report.task_set_comparability_note.find("baseline") == std::string::npos ||
+                  report.task_set_comparability_note.find("baseline is") ==
+                      std::string::npos,
+              "baseline not blamed");
+        for (const auto& metric : report.performance) {
+            check(!metric.evaluated && !metric.regression,
+                  "metric not evaluated: " + metric.name);
+        }
+    }, passed, failed);
+
+    run_test("export failures on both runs are both reported", []() {
+        TempDir temp;
+        RunSpec baseline = two_task_run("run-base", 1000.0, 1);
+        RunSpec candidate = two_task_run("run-cand", 1000.0, 3);
+        const auto [base, cand] = make_pair(temp.path, baseline, candidate);
+        const ComparisonReport report = compare_runs(base, cand);
+        check(!report.task_sets_comparable, "both export failures block");
+        check(report.task_set_comparability_note.find("baseline") != std::string::npos &&
+                  report.task_set_comparability_note.find("export_failures=1") !=
+                      std::string::npos,
+              "baseline fragment present");
+        check(report.task_set_comparability_note.find("candidate") != std::string::npos &&
+                  report.task_set_comparability_note.find("export_failures=3") !=
+                      std::string::npos,
+              "candidate fragment present");
+        for (const auto& metric : report.performance) {
+            check(!metric.evaluated, "metric not evaluated: " + metric.name);
+        }
+    }, passed, failed);
+
+    run_test("task regression still detected when export failure blocks comparability", []() {
+        TempDir temp;
+        RunSpec baseline = two_task_run("run-base", 1000.0, 1);
+        RunSpec candidate = two_task_run("run-cand", 1000.0, 0, true, "FAIL");
+        const auto [base, cand] = make_pair(temp.path, baseline, candidate);
+        const ComparisonReport report = compare_runs(base, cand);
+        check(!report.task_sets_comparable, "non-comparable despite status detection");
+        check(report.pass_to_fail == 1 && report.regression_count == 1,
+              "loaded task regression detected");
+        check(report.has_regression, "has_regression set by task status");
+        check(comparison_exit_code(report) == 1, "exit 1 from task regression");
+    }, passed, failed);
+
+    run_test("absent export_failures field stays comparable; invalid value errors", []() {
+        TempDir temp;
+        RunSpec baseline = two_task_run("run-base", 1000.0, 0, false);
+        RunSpec candidate = two_task_run("run-cand", 1050.0, 0, false);
+        const auto [base, cand] = make_pair(temp.path, baseline, candidate);
+        const ComparisonReport report = compare_runs(base, cand);
+        check(report.task_sets_comparable,
+              "missing export_failures field treated as 0 (backward compatible)");
+        check(metric_by_name(report, "average_task_time_ms").evaluated,
+              "metrics evaluated without export_failures field");
+    }, passed, failed);
+
+    run_test("invalid export_failures value is a load error", []() {
+        TempDir temp;
+        RunSpec baseline = two_task_run("run-base", 1000.0, -1);
+        RunSpec candidate = two_task_run("run-cand", 1000.0, 0);
+        const auto [base, cand] = make_pair(temp.path, baseline, candidate);
+        expect_comparison_error(base, cand);
     }, passed, failed);
 
     run_test("reports expose task-set comparability in JSON and text", []() {

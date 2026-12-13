@@ -1107,15 +1107,19 @@ ComparisonReport compare_runs(const std::filesystem::path& baseline_directory,
     }
 
     // Aggregate metrics are comparable only when both runs loaded every
-    // trajectory their summary reports (no export-failure gaps) and the
-    // loaded task_id sets are identical. Equal task counts with different
-    // task ids, and export-failure gaps, both make aggregates
+    // trajectory their summary reports, neither run reports export
+    // failures (an export failure makes artifact completeness untrusted
+    // even when loaded counts happen to match the summary total), and
+    // the loaded task_id sets are identical. Equal task counts with
+    // different task ids, and any export failure, both make aggregates
     // non-comparable: deltas stay visible for reference but no metric is
     // evaluated and none can produce a performance regression verdict.
     const bool baseline_complete =
-        baseline.trajectories.size() == baseline.summary_total_tasks;
+        baseline.trajectories.size() == baseline.summary_total_tasks &&
+        baseline.export_failures == 0;
     const bool candidate_complete =
-        candidate.trajectories.size() == candidate.summary_total_tasks;
+        candidate.trajectories.size() == candidate.summary_total_tasks &&
+        candidate.export_failures == 0;
     const bool loaded_sets_equal =
         report.added_tasks.empty() && report.removed_tasks.empty();
     const std::string all_metrics_note =
@@ -1132,15 +1136,22 @@ ComparisonReport compare_runs(const std::filesystem::path& baseline_directory,
             const long long diff = static_cast<long long>(run.summary_total_tasks) -
                                    static_cast<long long>(run.trajectories.size());
             std::string fragment = label;
+            const auto add_part = [&fragment, label](const std::string& part) {
+                fragment += (fragment == label ? " " : ", ") + part;
+            };
             if (diff > 0) {
-                fragment += " is missing " + std::to_string(diff) +
-                            (diff == 1 ? " trajectory" : " trajectories") +
-                            " (export_failures=" + std::to_string(run.export_failures) + ")";
-            } else {
-                fragment += " has " + std::to_string(-diff) +
-                            " extra trajector" + std::string(diff == -1 ? "y" : "ies") +
-                            " vs its summary (export_failures=" +
-                            std::to_string(run.export_failures) + ")";
+                add_part("is missing " + std::to_string(diff) +
+                         (diff == 1 ? " trajectory" : " trajectories"));
+            } else if (diff < 0) {
+                add_part("has " + std::to_string(-diff) +
+                         std::string(diff == -1 ? " extra trajectory" : " extra trajectories") +
+                         " vs its summary");
+            }
+            if (run.export_failures > 0) {
+                add_part("export_failures=" + std::to_string(run.export_failures));
+            }
+            if (fragment == label) {
+                add_part("is incomplete");
             }
             return fragment;
         };

@@ -128,8 +128,8 @@ cmake --build build --config Release
   An increase strictly above the configured threshold is a performance
   regression; exactly at the threshold passes. Missing (`null`) metrics
   are never treated as 0 and are reported as not evaluated. Aggregate
-  metrics are evaluated **only** when both runs are fully loaded (no
-  export-failure gaps) and contain exactly the same `task_id` set —
+  metrics are evaluated **only** when both runs are fully loaded (no missing
+  trajectories and zero reported export failures) and contain exactly the same `task_id` set —
   equal counts with different tasks (A,B,C vs A,B,D) do not count.
   Otherwise every metric is shown for reference but marked
   `evaluated: false` with a "not comparable" note, and the text/JSON

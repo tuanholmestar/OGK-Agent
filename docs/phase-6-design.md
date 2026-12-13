@@ -646,7 +646,10 @@ Non-evaluation rules (never guess):
 
 - **Task-set comparability gates every aggregate metric.** Metrics are
   evaluated only when both runs loaded every trajectory their
-  `batch_summary.json` reports (no export-failure gaps) **and** the loaded
+  `batch_summary.json` reports, **neither run reports any export
+  failures** (`export_failures` must be 0 — a positive count makes
+  artifact completeness untrusted even if loaded counts match the
+  summary), **and** the loaded
   `task_id` sets are identical (order does not matter). Equal task counts
   with different task IDs (e.g. baseline A,B,C vs candidate A,B,D) are not
   comparable, and neither are differing counts. When either run is
