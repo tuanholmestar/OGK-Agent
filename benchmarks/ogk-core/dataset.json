@@ -96,7 +96,7 @@
       "description": "Store two memories, recall them, and create journal entry",
       "instruction": "First save the fact 'The Q3 budget was approved' with tag 'meeting', and save the fact 'Decision: launch the project in October' with tag 'decision'. Then search memory for tag 'meeting' and tag 'decision', and write a journal entry named journal.txt that includes both facts you saved.",
       "eval_type": "functional",
-      "eval_script": "file_contains(\"journal.txt\", \"Q3 budget\") && file_contains(\"journal.txt\", \"approved\")",
+      "eval_script": "file_contains(\"journal.txt\", \"Q3 budget\") && file_contains(\"journal.txt\", \"approved\") && file_contains(\"journal.txt\", \"launch the project in October\")",
       "max_steps": 10
     }
   ]

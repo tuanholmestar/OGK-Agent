@@ -1243,6 +1243,18 @@ int main() {
             check(task.max_steps > 0 && task.max_steps <= 1000000,
                   "max_steps reasonable for " + task.id);
         }
+        const TaskDefinition* journal = nullptr;
+        for (const auto& task : tasks) {
+            if (task.id == "journal-synthesis") {
+                journal = &task;
+            }
+        }
+        check(journal != nullptr, "journal-synthesis task exists");
+        check(journal->eval_script ==
+                  "file_contains(\"journal.txt\", \"Q3 budget\") && "
+                  "file_contains(\"journal.txt\", \"approved\") && "
+                  "file_contains(\"journal.txt\", \"launch the project in October\")",
+              "journal-synthesis evaluator requires both facts");
     }, passed, failed);
 
     run_test("WP6.2 Output isolation: two runs produce separate output directories", []() {
