@@ -116,8 +116,10 @@ struct TaskRecord {
 struct RunDetail {
     RunRecord run;
     std::vector<TaskRecord> tasks; // ordered by task_id
-    nlohmann::json manifest_json;  // raw stored manifest object (schema v1)
-    nlohmann::json summary_json;   // raw stored batch summary object
+    nlohmann::json manifest_json;  // sanitized allowlist manifest (never raw:
+                                   // credential-shaped keys are dropped at
+                                   // import and again on read)
+    nlohmann::json summary_json;   // sanitized allowlist batch summary
 };
 
 struct RunFilter {

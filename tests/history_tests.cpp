@@ -499,6 +499,135 @@ int main() {
               "angle brackets escaped in embedded JSON");
     }, passed, failed);
 
+    run_test("fingerprint covers every sanitized task field (P1)", [&] {
+        // Base run: one PASS task. Each variant keeps run_id/manifest/summary
+        // identical and changes exactly one sanitized trajectory field;
+        // every variant must be rejected as a conflicting duplicate.
+        RunSpec base;
+        base.run_id = "run-fp";
+        base.tasks = {{"task-a", "PASS"}};
+        const std::filesystem::path base_dir = write_run(tmp.path / "fpbase", base);
+        BenchmarkHistoryStore store(tmp.path / "fp.db");
+        (void)store.import_run(base_dir);
+
+        const auto variant_dir = [&](const std::string& name,
+                                     const std::function<void(json&)>& mutate) {
+            const std::filesystem::path dir = tmp.path / ("fp-" + name);
+            std::filesystem::create_directories(dir);
+            write_text(dir / "run_manifest.json",
+                       read_text(base_dir / "run_manifest.json"));
+            write_text(dir / "batch_summary.json",
+                       read_text(base_dir / "batch_summary.json"));
+            json traj = json::parse(read_text(base_dir / "trajectory_task-a.json"));
+            mutate(traj);
+            write_text(dir / "trajectory_task-a.json", traj.dump());
+            return dir;
+        };
+        const std::vector<std::pair<std::string, std::function<void(json&)>>> variants = {
+            {"model", [](json& t) { t["model"] = "other-model"; }},
+            {"success", [](json& t) { t["success"] = false; }},
+            {"termination", [](json& t) { t["termination_reason"] = "Aborted"; }},
+            {"steps", [](json& t) { t["steps"].push_back(t["steps"][0]); }},
+            {"actions",
+             [](json& t) {
+                 t["steps"][0]["actions"] =
+                     json::array({json{{"tool_name", "calculator"},
+                                       {"arguments", json::object()}}});
+             }},
+            {"results",
+             [](json& t) {
+                 t["steps"][0]["tool_results"] =
+                     json::array({json{{"tool_name", "calculator"},
+                                       {"status", "Executed"}}});
+             }},
+            {"evalstatus", [](json& t) { t["evaluation"]["status"] = "FAIL"; }},
+        };
+        for (const auto& [name, mutate] : variants) {
+            const std::filesystem::path dir = variant_dir(name, mutate);
+            check(throws_kind([&] { (void)store.import_run(dir); },
+                               HistoryError::Kind::DuplicateRun),
+                  "variant '" + name + "' must be DuplicateRun");
+        }
+        const auto detail = store.get_run("run-fp");
+        check(detail.has_value() && detail->tasks.size() == 1, "base run intact");
+        const TaskRecord& task = detail->tasks.front();
+        check(task.model.value_or("") == "fake-model", "base model unchanged");
+        check(task.success.value_or(false), "base success unchanged");
+        check(task.termination_reason.value_or("") == "Completed",
+              "base termination unchanged");
+        check(task.step_count == 1 && task.tool_action_count == 0 &&
+                  task.tool_result_count == 0,
+              "base step/tool counts unchanged");
+        check(task.status == EvaluationStatus::Pass, "base status unchanged");
+    }, passed, failed);
+
+    run_test("manifest secrets are sanitized before persist/export (P2)", [&] {
+        RunSpec spec;
+        spec.run_id = "run-secret";
+        spec.tasks = {{"task-a", "PASS"}};
+        const std::filesystem::path dir = write_run(tmp.path / "secretbase", spec);
+        json manifest = json::parse(read_text(dir / "run_manifest.json"));
+        manifest["api_key"] = "FAKE_SECRET_ROOT";
+        manifest["access_token"] = "FAKE_SECRET_ROOT_TOKEN";
+        manifest["password"] = "FAKE_SECRET_ROOT_PASSWORD";
+        manifest["authorization"] = "FAKE_SECRET_ROOT_AUTH";
+        manifest["client_secret"] = "FAKE_SECRET_ROOT_CLIENT";
+        manifest["model"]["api_key"] = "FAKE_SECRET_MODEL";
+        manifest["agent_config"] = json{
+            {"max_steps", 10},
+            {"api_key", "FAKE_SECRET_AGENT"},
+            {"chat_options",
+             json{{"temperature", 0.0},
+                  {"max_tokens", 128},
+                  {"access_token", "FAKE_SECRET_CHAT"}}},
+            {"nested", json{{"password", "FAKE_SECRET_NESTED"}}},
+        };
+        write_text(dir / "run_manifest.json", manifest.dump());
+        json summary = json::parse(read_text(dir / "batch_summary.json"));
+        summary["api_key"] = "FAKE_SECRET_SUMMARY";
+        write_text(dir / "batch_summary.json", summary.dump());
+
+        const std::filesystem::path secret_db = tmp.path / "secret.db";
+        BenchmarkHistoryStore store(secret_db);
+        (void)store.import_run(dir);
+
+        const auto detail = store.get_run("run-secret");
+        check(detail.has_value(), "secret-bearing manifest still imports");
+        const std::string manifest_dump = detail->manifest_json.dump();
+        check(manifest_dump.find("FAKE_SECRET") == std::string::npos,
+              "manifest_json must not contain secret values");
+        check(detail->summary_json.dump().find("FAKE_SECRET") == std::string::npos,
+              "summary_json must not contain secret values");
+        check(run_detail_to_json(*detail).dump().find("FAKE_SECRET") ==
+                  std::string::npos,
+              "show JSON must not contain secret values");
+        check(read_text(secret_db).find("FAKE_SECRET") == std::string::npos,
+              "SQLite file must not contain secret values");
+
+        // Safe provenance/configuration fields survive sanitization.
+        const json& kept = detail->manifest_json;
+        check(kept.value("run_id", std::string()) == "run-secret", "run_id kept");
+        check(kept["dataset"].value("dataset_id", std::string()) == "ogk-core",
+              "dataset kept");
+        check(kept["model"].value("configured", std::string()) == "fake-model",
+              "model kept");
+        check(kept.value("git_commit", json(nullptr)) == json("abc123"),
+              "git_commit kept");
+        check(kept["platform"].value("os", std::string()) == "linux", "platform kept");
+        check(kept["agent_config"].value("max_steps", 0) == 10, "max_steps kept");
+        check(kept["agent_config"]["chat_options"].value("temperature", -1.0) == 0.0,
+              "temperature kept");
+        check(kept["agent_config"]["chat_options"].value("max_tokens", 0) == 128,
+              "max_tokens kept (not a credential key)");
+        check(!kept["agent_config"].contains("nested"),
+              "unknown nested agent_config object dropped");
+
+        const std::filesystem::path html = tmp.path / "secret-dash.html";
+        store.write_dashboard_html(html);
+        check(read_text(html).find("FAKE_SECRET") == std::string::npos,
+              "dashboard must not contain secret values");
+    }, passed, failed);
+
     run_test("persistence across reopen", [&] {
         {
             BenchmarkHistoryStore store(db_path);

@@ -659,8 +659,204 @@ LoadedArtifacts load_run_artifacts(const std::filesystem::path& directory) {
     return artifacts;
 }
 
-// FNV-1a 64-bit fingerprint over canonical artifact dumps (change
-// detection only, same convention as manifest tasks_hash).
+// ---- Manifest/summary sanitization (WP6.5 review fix) ----
+//
+// The persisted manifest is a SANITIZED allowlist copy of the source
+// manifest, never the raw file: only schema-v1 provenance/configuration
+// fields (§4.2) are kept, and any key whose normalized name matches a
+// known credential pattern is dropped at every nesting level. This runs
+// before persistence and again on read, so secrets planted in artifact
+// fields cannot reach SQLite, JSON output, or the dashboard.
+//
+// Limits (documented, not absolute): an allowlist cannot prove that a
+// *kept* free-text field (e.g. a chat_options.stop entry or a skills
+// directory name) never contains sensitive data. The schema-v1 fields
+// kept here are provenance/configuration values, not credentials, by
+// construction of BatchRunner; unknown/extra keys are dropped entirely.
+
+bool is_sensitive_key(std::string_view key) {
+    std::string lowered;
+    lowered.reserve(key.size());
+    for (const char ch : key) {
+        lowered += static_cast<char>(
+            (ch >= 'A' && ch <= 'Z') ? (ch - 'A' + 'a') : ch);
+    }
+    static const std::set<std::string> sensitive = {
+        "api_key", "apikey", "access_token", "auth_token", "token",
+        "password", "passwd", "pwd", "secret", "client_secret",
+        "authorization", "auth", "credential", "credentials",
+        "private_key", "access_key", "secret_key", "session_key",
+        "cookie", "set_cookie",
+    };
+    return sensitive.contains(lowered);
+}
+
+Json clone_sanitized(const Json& value) {
+    if (value.is_object()) {
+        Json out = Json::object();
+        for (const auto& [key, entry] : value.items()) {
+            if (!is_sensitive_key(key)) {
+                out[key] = clone_sanitized(entry);
+            }
+        }
+        return out;
+    }
+    if (value.is_array()) {
+        Json out = Json::array();
+        for (const auto& entry : value) {
+            out.push_back(clone_sanitized(entry));
+        }
+        return out;
+    }
+    return value;
+}
+
+Json sanitize_agent_config(const Json& agent_config) {
+    Json out = Json::object();
+    const auto pick = [&out](const Json& source, const char* key) {
+        const auto it = source.find(key);
+        if (it != source.end() && !is_sensitive_key(key)) {
+            out[key] = clone_sanitized(*it);
+        }
+    };
+    pick(agent_config, "max_steps");
+    pick(agent_config, "max_tool_calls");
+    pick(agent_config, "context_warning_ratio");
+    if (const auto it = agent_config.find("chat_options");
+        it != agent_config.end() && it->is_object()) {
+        Json chat = Json::object();
+        for (const char* key :
+             {"temperature", "seed", "top_p", "num_ctx", "max_tokens", "stop"}) {
+            const auto entry = it->find(key);
+            if (entry != it->end()) {
+                chat[key] = clone_sanitized(*entry);
+            }
+        }
+        out["chat_options"] = std::move(chat);
+    }
+    if (const auto it = agent_config.find("loop");
+        it != agent_config.end() && it->is_object()) {
+        Json loop = Json::object();
+        for (const char* key : {"generic_warning", "generic_critical",
+                                "ping_pong_warning_cycles",
+                                "ping_pong_critical_cycles"}) {
+            const auto entry = it->find(key);
+            if (entry != it->end()) {
+                loop[key] = clone_sanitized(*entry);
+            }
+        }
+        out["loop"] = std::move(loop);
+    }
+    return out;
+}
+
+Json sanitize_manifest(const Json& manifest) {
+    Json out = Json::object();
+    const auto copy_field = [&manifest, &out](const char* key) {
+        const auto it = manifest.find(key);
+        if (it != manifest.end()) {
+            out[key] = clone_sanitized(*it);
+        }
+    };
+    copy_field("schema_version");
+    copy_field("run_id");
+    copy_field("started_at");
+    copy_field("git_commit");
+
+    const Json dataset = manifest.value("dataset", Json(nullptr));
+    if (dataset.is_null()) {
+        out["dataset"] = nullptr;
+    } else if (dataset.is_object()) {
+        Json kept = Json::object();
+        for (const char* key : {"dataset_id", "version", "task_count", "tasks_hash"}) {
+            const auto it = dataset.find(key);
+            if (it != dataset.end()) {
+                kept[key] = clone_sanitized(*it);
+            }
+        }
+        out["dataset"] = std::move(kept);
+    }
+
+    if (const auto it = manifest.find("model");
+        it != manifest.end() && it->is_object()) {
+        Json model = Json::object();
+        if (const auto configured = it->find("configured");
+            configured != it->end()) {
+            model["configured"] = clone_sanitized(*configured);
+        }
+        out["model"] = std::move(model);
+    }
+
+    if (const auto it = manifest.find("agent_config"); it != manifest.end()) {
+        out["agent_config"] =
+            it->is_object() ? sanitize_agent_config(*it) : Json::object();
+    }
+
+    if (const auto it = manifest.find("tools");
+        it != manifest.end() && it->is_object()) {
+        Json tools = Json::object();
+        if (const auto allowlist = it->find("allowlist");
+            allowlist != it->end() && allowlist->is_array()) {
+            Json kept = Json::array();
+            for (const auto& entry : *allowlist) {
+                if (entry.is_string()) {
+                    kept.push_back(entry);
+                }
+            }
+            tools["allowlist"] = std::move(kept);
+        }
+        out["tools"] = std::move(tools);
+    }
+
+    if (const auto it = manifest.find("skills");
+        it != manifest.end() && it->is_object()) {
+        Json skills = Json::object();
+        for (const char* key : {"directory", "count", "fingerprint"}) {
+            const auto entry = it->find(key);
+            if (entry != it->end()) {
+                skills[key] = clone_sanitized(*entry);
+            }
+        }
+        out["skills"] = std::move(skills);
+    }
+
+    if (const auto it = manifest.find("platform");
+        it != manifest.end() && it->is_object()) {
+        Json platform = Json::object();
+        for (const char* key : {"os", "arch"}) {
+            const auto entry = it->find(key);
+            if (entry != it->end()) {
+                platform[key] = clone_sanitized(*entry);
+            }
+        }
+        out["platform"] = std::move(platform);
+    }
+    return out;
+}
+
+Json sanitize_summary(const Json& summary) {
+    Json out = Json::object();
+    for (const char* key : {"total_tasks", "passed", "failed", "errors",
+                            "overall_success_rate", "evaluable_success_rate",
+                            "average_task_time_ms", "average_llm_latency_ms",
+                            "total_tokens", "tasks_with_token_usage",
+                            "export_failures"}) {
+        const auto it = summary.find(key);
+        if (it != summary.end()) {
+            out[key] = clone_sanitized(*it);
+        }
+    }
+    return out;
+}
+
+// FNV-1a 64-bit fingerprint (change detection only, same convention as
+// manifest tasks_hash) over the SANITIZED manifest, the SANITIZED summary
+// and the canonical JSON dump of every stored task snapshot
+// (task_record_to_json: task_id, effective status, has_evaluation,
+// evaluation_status, model, success, termination_reason, total_tokens,
+// total_time_ms, step/tool counts, evaluation_message). JSON dumps make
+// null vs empty-string vs false vs 0 unambiguous. No step text, tool
+// arguments or tool results enter the fingerprint.
 std::string fingerprint_artifacts(const LoadedArtifacts& artifacts) {
     std::uint64_t hash = 14695981039346656037ull;
     const auto feed = [&hash](std::string_view data) {
@@ -671,15 +867,14 @@ std::string fingerprint_artifacts(const LoadedArtifacts& artifacts) {
         hash ^= 0xff;
         hash *= 1099511628211ull;
     };
-    feed(artifacts.manifest.dump(-1, ' ', false, Json::error_handler_t::replace));
-    feed(artifacts.summary.dump(-1, ' ', false, Json::error_handler_t::replace));
+    const auto dump = [](const Json& value) {
+        return value.dump(-1, ' ', false, Json::error_handler_t::replace);
+    };
+    feed(dump(sanitize_manifest(artifacts.manifest)));
+    feed(dump(sanitize_summary(artifacts.summary)));
     for (const auto& [task_id, task] : artifacts.tasks) {
-        feed(task_id);
-        feed(to_string(task.status));
-        feed(task.has_evaluation ? "1" : "0");
-        feed(task.evaluation_message);
-        feed(task.total_tokens.has_value() ? std::to_string(*task.total_tokens) : "null");
-        feed(task.total_time_ms.has_value() ? std::to_string(*task.total_time_ms) : "null");
+        (void)task_id;
+        feed(dump(task_record_to_json(task)));
     }
     std::ostringstream out;
     out << "fnv1a64:" << std::hex << std::setw(16) << std::setfill('0') << hash;
@@ -1119,6 +1314,10 @@ ImportResult BenchmarkHistoryStore::import_run(const std::filesystem::path& run_
             dataset.value("task_count", 0));
     }
     const Json& tools = manifest.value("tools", Json(nullptr));
+    (void)tools;
+    // Persist only the sanitized allowlist copies (see sanitize_manifest).
+    const Json sanitized_manifest = sanitize_manifest(manifest);
+    const Json sanitized_summary = sanitize_summary(artifacts.summary);
 
     {
         Statement stmt(db,
@@ -1184,18 +1383,19 @@ ImportResult BenchmarkHistoryStore::import_run(const std::filesystem::path& run_
         bind_ll(static_cast<long long>(artifacts.tasks_with_token_usage));
         bind_ll(static_cast<long long>(artifacts.export_failures));
         bind_text(db, stmt.get(), idx++,
-                  manifest.dump(-1, ' ', false, Json::error_handler_t::replace),
+                  sanitized_manifest.dump(-1, ' ', false, Json::error_handler_t::replace),
                   "Unable to bind manifest");
         bind_text(db, stmt.get(), idx++,
-                  artifacts.summary.dump(-1, ' ', false, Json::error_handler_t::replace),
+                  sanitized_summary.dump(-1, ' ', false, Json::error_handler_t::replace),
                   "Unable to bind summary");
         bind_text(db, stmt.get(), idx++, fingerprint, "Unable to bind fingerprint");
         bind_text(db, stmt.get(), idx++,
-                  manifest.value("agent_config", Json(nullptr))
+                  sanitized_manifest.value("agent_config", Json(nullptr))
                       .dump(-1, ' ', false, Json::error_handler_t::replace),
                   "Unable to bind agent_config");
         bind_text(db, stmt.get(), idx++,
-                  tools.dump(-1, ' ', false, Json::error_handler_t::replace),
+                  sanitized_manifest.value("tools", Json(nullptr))
+                      .dump(-1, ' ', false, Json::error_handler_t::replace),
                   "Unable to bind tools");
         bind_ll(now_unix_ms());
         bind_text(db, stmt.get(), idx++, run_directory.string(), "Unable to bind source");
@@ -1385,8 +1585,10 @@ std::optional<RunDetail> BenchmarkHistoryStore::get_run(const std::string& run_i
             const std::string manifest_text = column_text(stmt.get(), 26, "manifest_json");
             const std::string summary_text = column_text(stmt.get(), 27, "summary_json");
             try {
-                detail.manifest_json = Json::parse(manifest_text);
-                detail.summary_json = Json::parse(summary_text);
+                // Re-sanitize on read: protects output even for databases
+                // written before allowlist sanitization existed.
+                detail.manifest_json = sanitize_manifest(Json::parse(manifest_text));
+                detail.summary_json = sanitize_summary(Json::parse(summary_text));
             } catch (const std::exception& error) {
                 fail(ErrorKind::DatabaseError,
                      std::string("Stored artifact JSON is corrupt for run '") + run_id +

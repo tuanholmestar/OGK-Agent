@@ -801,21 +801,35 @@ CREATE INDEX idx_tasks_status ON task_results(status);
 
 Notes:
 
-- Normalized columns hold everything the queries/dashboard need; the raw
-  manifest and batch-summary JSON is preserved verbatim in
-  `manifest_json`/`summary_json` for provenance.
+- Normalized columns hold everything the queries/dashboard need;
+  `manifest_json`/`summary_json` hold **sanitized allowlist copies** (not
+  the raw files): only schema-v1 provenance/configuration fields are kept
+  (top-level `schema_version, run_id, started_at, dataset, model,
+  agent_config, tools, skills, git_commit, platform`; `agent_config` and
+  the summary likewise restricted to their known keys), and any key whose
+  normalized name matches a credential pattern (`api_key`,
+  `access_token`, `password`, `authorization`, `client_secret`, …, exact
+  key match — `max_tokens` is *not* a credential) is dropped at every
+  nesting level. Sanitization runs before persistence and again on read,
+  so planted secret-shaped keys in otherwise-valid artifacts never reach
+  SQLite, `show` JSON, or the dashboard. This is a defense-in-depth
+  allowlist, not a proof that kept free-text fields (e.g. skill directory
+  names, chat stop strings) can never contain sensitive data — see
+  §14.8.
 - Trajectories are stored **normalized and sanitized**: step assistant
   text, tool arguments/results and other free text never enter the
   database. This deliberately deviates from "store the raw trajectory":
   raw step text can contain user content/secrets, and nothing in WP6.5
   needs it.
 - `dataset_*` columns are NULL when the manifest `dataset` is null.
-- No secrets are stored: manifests never contain credentials (§4.6), and
-  import rejects nothing additionally — but the sanitized task storage
-  above means trajectory free text cannot leak in either.
 - `artifact_fingerprint` is FNV-1a (change detection only, cf. §4.4) over
-  canonical manifest + summary + per-task snapshot dumps; it drives
-  duplicate detection (§14.3).
+  the canonical dumps of the sanitized manifest, the sanitized summary
+  and **every stored sanitized task field** (`task_id`, effective status,
+  `has_evaluation`, `evaluation_status`, `model`, `success`,
+  `termination_reason`, `total_tokens`, `total_time_ms`, step/tool-action/
+  tool-result counts, truncated `evaluation_message`). Changing any one
+  of those fields for an existing `run_id` is a conflicting duplicate
+  (§14.3); step text/tool payloads are not hashed (they are not stored).
 
 ### 14.3 Import workflow (`BenchmarkHistoryStore::import_run`)
 
@@ -918,7 +932,7 @@ JSON output (stdout only; diagnostics go to stderr) carries
   tasks_with_token_usage, export_failures, imported_at_unix_ms,
   source_directory` (nullable fields are JSON `null`).
 - `show`: `{schema_version, run: run_record, tasks: [task_record, ...],
-  manifest, summary}` — task records include `run_id, task_id, status,
+  manifest, summary}` (both sanitized allowlist copies, §14.2) — task records include `run_id, task_id, status,
   has_evaluation, evaluation_status, model, success, termination_reason,
   total_tokens, total_time_ms, step_count, tool_action_count,
   tool_result_count, evaluation_message` (200-char truncated).
@@ -963,23 +977,35 @@ after a benchmark run; `ogk_compare` remains the regression gate.
   a string (same as WP6.4).
 - Concurrent writers: SQLite `BEGIN IMMEDIATE` + `busy_timeout` serializes
   imports; no cross-process schema migration exists beyond v1.
+- Manifest sanitization is allowlist-based (§14.2): it drops unknown keys
+  and credential-shaped key names, but cannot prove kept free-text fields
+  are secret-free. Databases written before sanitization existed keep
+  their stored bytes at rest (reads re-sanitize before export); WP6.5 was
+  unmerged at the time of the fix, so no released databases are affected.
 
 ### 14.9 Testing
 
-- `ogk_history_tests` (C++, 15 cases): fresh DB/schema, empty-overview
+- `ogk_history_tests` (C++, 17 cases): fresh DB/schema, empty-overview
   null safety, import + effective statuses (missing evaluation → ERROR),
-  identical vs differing duplicates, malformed manifest, missing
+  identical vs differing duplicates, **per-field conflicting duplicates**
+  (model/success/termination_reason/step/tool-action/tool-result counts/
+  evaluation_status each rejected as `DuplicateRun`),
+  **manifest secret sanitization** (planted `api_key`/`access_token`/
+  `password`/`authorization`/`client_secret` at root and nested levels
+  absent from SQLite file bytes, `show` JSON and dashboard, safe
+  provenance kept), malformed manifest, missing
   trajectory (`export_failures` 0 vs >0), no partial runs, filters and
   chronological ordering, unknown-run lookups, trend comparability
   (dataset change, task-set change), missing-metric null deltas,
   zero-task/null-dataset runs, unwritable database, dashboard
   empty/populated/no-overwrite/sanitization (step-text marker and
   `</script>` injection), persistence across reopen.
-- `ogk_history_cli_tests` (Python, 9 cases): `--help` (top-level and
+- `ogk_history_cli_tests` (Python, 10 cases): `--help` (top-level and
   per-command), import/re-import/list/show JSON, trend/overview JSON,
   filters, invalid arguments (exit 2), missing database (exit 3, file not
   created), unknown run (exit 2), malformed run import (exit 2, nothing
-  stored), dashboard write-once + sanitization, JSON-stdout purity.
+  stored), dashboard write-once + sanitization, JSON-stdout purity,
+  secret-manifest sanitization end-to-end.
 - All pre-existing suites (Phase 2–5, WP6.2–6.4) run unchanged in the
   same CTest invocation; Linux CI (`-DOGK_BUILD_EXAMPLES=ON`) is the
   reference execution environment.

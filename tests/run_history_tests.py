@@ -219,6 +219,39 @@ def main():
                 check(result.returncode == 0, f"{args} exit {result.returncode}")
                 json.loads(result.stdout)  # raises unless stdout is pure JSON
 
+        def secret_manifest_sanitized():
+            secret_run = root / "run-secret"
+            write_run(secret_run, "run-secret", "2026-12-14T09:00:00.000Z",
+                      [("task-a", "PASS")])
+            doc = json.loads((secret_run / "run_manifest.json").read_text())
+            doc["api_key"] = "FAKE_SECRET_CLI"
+            doc["model"]["password"] = "FAKE_SECRET_CLI_MODEL"
+            doc["agent_config"] = {
+                "max_steps": 10,
+                "client_secret": "FAKE_SECRET_CLI_AGENT",
+                "chat_options": {"temperature": 0.0,
+                                 "authorization": "FAKE_SECRET_CLI_CHAT"},
+            }
+            (secret_run / "run_manifest.json").write_text(json.dumps(doc))
+            result = run_cli(exe, "import", str(secret_run), "--database", str(db))
+            check(result.returncode == 0, f"secret run import: {result.stderr}")
+            shown = run_cli(exe, "show", "run-secret", "--database", str(db),
+                            "--format", "json")
+            check(shown.returncode == 0, "show secret run")
+            check("FAKE_SECRET_CLI" not in shown.stdout,
+                  "show JSON must not leak secret values")
+            parsed = json.loads(shown.stdout)
+            check(parsed["manifest"]["dataset"]["dataset_id"] == "ogk-core",
+                  "safe provenance kept in show output")
+            check(parsed["manifest"]["agent_config"]["max_steps"] == 10,
+                  "safe agent_config kept")
+            out = root / "secret-dash.html"
+            dash = run_cli(exe, "dashboard", "--database", str(db),
+                           "--output", str(out))
+            check(dash.returncode == 0, "dashboard after secret import")
+            check("FAKE_SECRET_CLI" not in out.read_text(),
+                  "dashboard must not leak secret values")
+
         for name, fn in [
             ("--help exits 0 for top level and commands", help_exit_0),
             ("import, identical re-import, list JSON, show JSON", import_list_show),
@@ -231,6 +264,8 @@ def main():
             ("dashboard writes once, refuses overwrite, sanitized",
              dashboard_no_overwrite_and_sanitized),
             ("JSON stdout contains only JSON", json_stdout_is_pure),
+            ("manifest secrets sanitized in DB output and dashboard",
+             secret_manifest_sanitized),
         ]:
             test(name, fn)
 
