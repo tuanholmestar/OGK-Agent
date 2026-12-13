@@ -3,13 +3,30 @@
 #include <ogk/harness/task_definition.hpp>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <limits>
 #include <set>
 #include <sstream>
+#include <system_error>
 #include <utility>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace ogk::harness {
 namespace {
@@ -613,7 +630,7 @@ std::vector<std::string> task_changes(const TrajectorySnapshot& base,
 
 MetricComparison build_metric(const std::string& name, std::optional<double> baseline,
                               std::optional<double> candidate, double threshold_percent,
-                              bool task_counts_differ, bool is_aggregate_tokens) {
+                              const std::string& not_comparable_reason) {
     MetricComparison metric;
     metric.name = name;
     metric.baseline = baseline;
@@ -627,10 +644,17 @@ MetricComparison build_metric(const std::string& name, std::optional<double> bas
                                                    : "missing in candidate; not evaluated");
         return metric;
     }
+    // Delta values are always reported when computable, even when the
+    // metric is not comparable across runs; they are reference-only then
+    // and must not be read as a regression verdict.
     metric.delta = *candidate - *baseline;
     if (*baseline == 0.0) {
         if (*candidate == 0.0) {
             metric.delta_percent = 0.0;
+        }
+        if (!not_comparable_reason.empty()) {
+            metric.note = not_comparable_reason;
+        } else if (*candidate == 0.0) {
             metric.evaluated = true;
             metric.note = "both values are 0";
         } else {
@@ -639,8 +663,8 @@ MetricComparison build_metric(const std::string& name, std::optional<double> bas
         return metric;
     }
     metric.delta_percent = (*candidate - *baseline) / *baseline * 100.0;
-    if (is_aggregate_tokens && task_counts_differ) {
-        metric.note = "total task counts differ; aggregate token total is not comparable";
+    if (!not_comparable_reason.empty()) {
+        metric.note = not_comparable_reason;
         return metric;
     }
     metric.evaluated = true;
@@ -714,6 +738,155 @@ std::string format_metric_value(const MetricComparison& metric,
     }
     (void)metric;
     return out.str();
+}
+
+#if defined(_WIN32)
+using ExclusiveHandle = HANDLE;
+inline ExclusiveHandle invalid_exclusive_handle() {
+    return INVALID_HANDLE_VALUE;
+}
+#else
+using ExclusiveHandle = int;
+constexpr ExclusiveHandle kInvalidExclusiveHandle = -1;
+inline ExclusiveHandle invalid_exclusive_handle() {
+    return kInvalidExclusiveHandle;
+}
+#endif
+
+// RAII owner of a file created with exclusive-create semantics
+// (CREATE_NEW on Windows, O_CREAT|O_EXCL on POSIX): creation either
+// produces a brand-new file owned by this process or fails without
+// touching any existing file, so there is no check-then-open race.
+// On any write/close failure the partially written file created by
+// this process is removed before the error is reported.
+class ExclusiveOutputFile final {
+public:
+    ExclusiveOutputFile(ExclusiveHandle handle, std::filesystem::path path)
+        : handle_(handle), path_(std::move(path)) {}
+    ~ExclusiveOutputFile() {
+        close_quietly();
+    }
+    ExclusiveOutputFile(const ExclusiveOutputFile&) = delete;
+    ExclusiveOutputFile& operator=(const ExclusiveOutputFile&) = delete;
+
+    void write_all(std::string_view data) {
+#if defined(_WIN32)
+        std::size_t offset = 0;
+        while (offset < data.size()) {
+            const DWORD chunk = static_cast<DWORD>(
+                std::min<std::size_t>(data.size() - offset, 1u << 20));
+            DWORD written = 0;
+            if (!::WriteFile(handle_, data.data() + offset, chunk, &written, nullptr) ||
+                written == 0) {
+                const DWORD error = ::GetLastError();
+                fail_and_remove("Failed to write output file '" + path_.string() + "': " +
+                                std::error_code(static_cast<int>(error),
+                                                std::system_category())
+                                    .message());
+            }
+            offset += written;
+        }
+#else
+        std::size_t offset = 0;
+        while (offset < data.size()) {
+            const ssize_t written = ::write(handle_, data.data() + offset, data.size() - offset);
+            if (written < 0 && errno == EINTR) {
+                continue;
+            }
+            if (written <= 0) {
+                const int error = errno;
+                fail_and_remove("Failed to write output file '" + path_.string() + "': " +
+                                std::error_code(error, std::system_category()).message());
+            }
+            offset += static_cast<std::size_t>(written);
+        }
+#endif
+    }
+
+    void commit() {
+#if defined(_WIN32)
+        const bool ok = ::CloseHandle(handle_) != 0;
+        const DWORD error = ok ? ERROR_SUCCESS : ::GetLastError();
+#else
+        const bool ok = ::close(handle_) == 0;
+        const int error = ok ? 0 : errno;
+#endif
+        handle_ = invalid_exclusive_handle();
+        if (!ok) {
+            std::error_code remove_ec;
+            std::filesystem::remove(path_, remove_ec);
+            fail(ErrorKind::IoError, "Failed to close output file '" + path_.string() +
+                                         "': " +
+                                         std::error_code(error, std::system_category())
+                                             .message());
+        }
+    }
+
+private:
+    void close_quietly() {
+        if (handle_ != invalid_exclusive_handle()) {
+#if defined(_WIN32)
+            ::CloseHandle(handle_);
+#else
+            ::close(handle_);
+#endif
+            handle_ = invalid_exclusive_handle();
+        }
+    }
+
+    [[noreturn]] void fail_and_remove(const std::string& message) {
+        close_quietly();
+        std::error_code remove_ec;
+        std::filesystem::remove(path_, remove_ec);
+        fail(ErrorKind::IoError, message);
+    }
+
+    ExclusiveHandle handle_;
+    std::filesystem::path path_;
+};
+
+ExclusiveOutputFile create_exclusive_output_file(const std::filesystem::path& output_path) {
+#if defined(_WIN32)
+    const HANDLE handle = ::CreateFileW(output_path.wstring().c_str(), GENERIC_WRITE, 0,
+                                        nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        const DWORD error = ::GetLastError();
+        if (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS) {
+            fail(ErrorKind::IoError,
+                 "Output file already exists and will not be overwritten: '" +
+                     output_path.string() + "'");
+        }
+        fail(ErrorKind::IoError,
+             "Cannot create output file '" + output_path.string() + "': " +
+                 std::error_code(static_cast<int>(error), std::system_category()).message());
+    }
+    return ExclusiveOutputFile(handle, output_path);
+#else
+    const int handle = ::open(output_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    if (handle < 0) {
+        if (errno == EEXIST) {
+            fail(ErrorKind::IoError,
+                 "Output file already exists and will not be overwritten: '" +
+                     output_path.string() + "'");
+        }
+        fail(ErrorKind::IoError,
+             "Cannot create output file '" + output_path.string() + "': " +
+                 std::error_code(errno, std::system_category()).message());
+    }
+    return ExclusiveOutputFile(handle, output_path);
+#endif
+}
+
+// Joins task ids for comparability notes, e.g. "task-c, task-d".
+std::string join_task_ids(const std::vector<std::string>& task_ids) {
+    std::string joined;
+    for (const auto& task_id : task_ids) {
+        if (!joined.empty()) {
+            joined += ", ";
+        }
+        joined += task_id;
+    }
+    return joined;
 }
 
 } // namespace
@@ -933,38 +1106,94 @@ ComparisonReport compare_runs(const std::filesystem::path& baseline_directory,
         report.tasks.push_back(std::move(comparison));
     }
 
-    if (!report.added_tasks.empty() || !report.removed_tasks.empty()) {
-        report.warnings.push_back("Task sets differ: " +
-                                  std::to_string(report.added_tasks.size()) +
-                                  " added, " + std::to_string(report.removed_tasks.size()) +
-                                  " removed; aggregate comparison may not be equivalent");
-    }
-    const bool task_counts_differ =
-        baseline.summary_total_tasks != candidate.summary_total_tasks;
-    if (task_counts_differ) {
-        report.warnings.push_back(
-            "Total task counts differ (baseline " +
-            std::to_string(baseline.summary_total_tasks) + " vs candidate " +
-            std::to_string(candidate.summary_total_tasks) +
-            "); aggregate metrics are interpreted with caution");
+    // Aggregate metrics are comparable only when both runs loaded every
+    // trajectory their summary reports (no export-failure gaps) and the
+    // loaded task_id sets are identical. Equal task counts with different
+    // task ids, and export-failure gaps, both make aggregates
+    // non-comparable: deltas stay visible for reference but no metric is
+    // evaluated and none can produce a performance regression verdict.
+    const bool baseline_complete =
+        baseline.trajectories.size() == baseline.summary_total_tasks;
+    const bool candidate_complete =
+        candidate.trajectories.size() == candidate.summary_total_tasks;
+    const bool loaded_sets_equal =
+        report.added_tasks.empty() && report.removed_tasks.empty();
+    const std::string all_metrics_note =
+        "aggregate metrics are not comparable and were not evaluated";
+    if (baseline_complete && candidate_complete && loaded_sets_equal) {
+        report.task_sets_comparable = true;
+        report.task_set_comparability_note =
+            "task sets are identical (" +
+            std::to_string(baseline.trajectories.size()) +
+            " tasks, fully loaded in both runs)";
+    } else {
+        std::string reason;
+        const auto incomplete_fragment = [](const char* label, const LoadedRun& run) {
+            const long long diff = static_cast<long long>(run.summary_total_tasks) -
+                                   static_cast<long long>(run.trajectories.size());
+            std::string fragment = label;
+            if (diff > 0) {
+                fragment += " is missing " + std::to_string(diff) +
+                            (diff == 1 ? " trajectory" : " trajectories") +
+                            " (export_failures=" + std::to_string(run.export_failures) + ")";
+            } else {
+                fragment += " has " + std::to_string(-diff) +
+                            " extra trajector" + std::string(diff == -1 ? "y" : "ies") +
+                            " vs its summary (export_failures=" +
+                            std::to_string(run.export_failures) + ")";
+            }
+            return fragment;
+        };
+        if (!baseline_complete || !candidate_complete) {
+            reason = "task set cannot be confirmed";
+            if (!baseline_complete) {
+                reason += " (" + incomplete_fragment("baseline", baseline);
+            }
+            if (!candidate_complete) {
+                reason += std::string(baseline_complete ? " (" : "; ") +
+                          incomplete_fragment("candidate", candidate);
+            }
+            reason += "); " + all_metrics_note;
+        } else {
+            reason = "task sets differ";
+            if (!report.added_tasks.empty()) {
+                reason += " (added in candidate: " + join_task_ids(report.added_tasks) + ")";
+            }
+            if (!report.removed_tasks.empty()) {
+                reason += std::string(report.added_tasks.empty() ? " (" : ", ") +
+                          "removed from baseline: " + join_task_ids(report.removed_tasks) +
+                          ")";
+            }
+            reason += "; " + all_metrics_note;
+        }
+        report.task_sets_comparable = false;
+        report.task_set_comparability_note = reason;
+        report.warnings.push_back("Task-set comparability: " + reason +
+                                  " (baseline " +
+                                  std::to_string(baseline.summary_total_tasks) +
+                                  " task(s), candidate " +
+                                  std::to_string(candidate.summary_total_tasks) +
+                                  " task(s))");
     }
 
     const auto tokens_as_double = [](const std::optional<long long>& value) {
         return value.has_value() ? std::optional<double>(static_cast<double>(*value))
                                  : std::nullopt;
     };
+    const std::string metric_block_reason =
+        report.task_sets_comparable ? std::string() : report.task_set_comparability_note;
     report.performance.push_back(build_metric(
         "average_task_time_ms", baseline.average_task_time_ms,
         candidate.average_task_time_ms, thresholds.average_task_time_ms_percent,
-        task_counts_differ, false));
+        metric_block_reason));
     report.performance.push_back(build_metric(
         "average_llm_latency_ms", baseline.average_llm_latency_ms,
         candidate.average_llm_latency_ms, thresholds.average_llm_latency_ms_percent,
-        task_counts_differ, false));
+        metric_block_reason));
     report.performance.push_back(build_metric(
         "total_tokens", tokens_as_double(baseline.total_tokens),
         tokens_as_double(candidate.total_tokens), thresholds.total_tokens_percent,
-        task_counts_differ, true));
+        metric_block_reason));
 
     report.has_regression = report.regression_count > 0;
     for (const auto& metric : report.performance) {
@@ -1055,6 +1284,25 @@ nlohmann::json comparison_report_to_json(const ComparisonReport& report) {
     out["tasks"] = std::move(task_array);
     out["added_tasks"] = report.added_tasks;
     out["removed_tasks"] = report.removed_tasks;
+    {
+        const auto loaded_ids = [](const std::vector<TaskComparison>& tasks, bool baseline) {
+            std::vector<std::string> ids;
+            for (const auto& task : tasks) {
+                if (baseline ? task.baseline.has_value() : task.candidate.has_value()) {
+                    ids.push_back(task.task_id);
+                }
+            }
+            return ids;
+        };
+        out["task_set_comparability"] = Json::object({
+            {"comparable", report.task_sets_comparable},
+            {"note", report.task_set_comparability_note},
+            {"baseline_task_ids", loaded_ids(report.tasks, true)},
+            {"candidate_task_ids", loaded_ids(report.tasks, false)},
+            {"added_tasks", report.added_tasks},
+            {"removed_tasks", report.removed_tasks},
+        });
+    }
 
     Json performance = Json::array();
     for (const auto& metric : report.performance) {
@@ -1118,6 +1366,10 @@ std::string comparison_report_to_text(const ComparisonReport& report) {
         << " unchanged=" << report.unchanged_count
         << " regressions=" << report.regression_count
         << " improvements=" << report.improvement_count << '\n';
+
+    out << "\nTask set comparability: "
+        << (report.task_sets_comparable ? "comparable" : "NOT COMPARABLE") << " - "
+        << report.task_set_comparability_note << '\n';
 
     out << "\nTask comparison:\n";
     for (const auto& task : report.tasks) {
@@ -1191,31 +1443,27 @@ int comparison_exit_code(const ComparisonReport& report) {
 
 void write_comparison_report_json(const ComparisonReport& report,
                                   const std::filesystem::path& output_path) {
+    // Serialize first: a serialization failure must not create any file.
+    const std::string serialized = comparison_report_to_json(report).dump(
+        2, ' ', false, Json::error_handler_t::replace);
+
     std::error_code ec;
-    if (std::filesystem::exists(output_path, ec)) {
-        fail(ErrorKind::IoError,
-             "Output file already exists and will not be overwritten: '" +
-                 output_path.string() + "'");
-    }
     const std::filesystem::path parent = output_path.parent_path();
     if (!parent.empty()) {
         std::filesystem::create_directories(parent, ec);
         if (ec) {
+            // create_directories also reports an error when the path
+            // exists as a non-directory; surface it as an IO error.
             fail(ErrorKind::IoError, "Cannot create output directory '" + parent.string() +
                                          "': " + ec.message());
         }
     }
-    std::ofstream output(output_path, std::ios::binary | std::ios::trunc);
-    if (!output) {
-        fail(ErrorKind::IoError,
-             "Cannot open output file '" + output_path.string() + "'");
-    }
-    output << comparison_report_to_json(report).dump(
-        2, ' ', false, Json::error_handler_t::replace);
-    if (!output) {
-        fail(ErrorKind::IoError,
-             "Failed to write output file '" + output_path.string() + "'");
-    }
+    // Exclusive creation is atomic: if the path already exists (including
+    // a file created by a concurrent process after any checks), creation
+    // fails and the existing file is left untouched.
+    ExclusiveOutputFile output = create_exclusive_output_file(output_path);
+    output.write_all(serialized);
+    output.commit();
 }
 
 } // namespace ogk::harness

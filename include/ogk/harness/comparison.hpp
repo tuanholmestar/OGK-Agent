@@ -145,6 +145,10 @@ struct ComparisonReport {
     std::vector<TaskComparison> tasks;
     std::vector<std::string> added_tasks;
     std::vector<std::string> removed_tasks;
+    // True only when both runs loaded completely and their loaded task_id
+    // sets are identical. When false, no aggregate metric is evaluated.
+    bool task_sets_comparable = false;
+    std::string task_set_comparability_note;
     std::vector<MetricComparison> performance;
     std::vector<std::string> warnings;
     bool has_regression = false;
@@ -161,7 +165,8 @@ struct ComparisonReport {
 // 0 when no task regression and no metric exceeds its threshold, else 1.
 [[nodiscard]] int comparison_exit_code(const ComparisonReport& report);
 
-// Writes the JSON report, refusing to overwrite an existing file.
+// Writes the JSON report with exclusive creation: fails without touching
+// the file when the output path already exists (atomic, no race window).
 void write_comparison_report_json(const ComparisonReport& report,
                                   const std::filesystem::path& output_path);
 

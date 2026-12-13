@@ -104,6 +104,15 @@ def main():
         write_run(cand_ok, "run-cand", [trajectory("task-a", "PASS")])
         write_run(cand_fail, "run-cand", [trajectory("task-a", "FAIL")])
         write_run(cand_slow, "run-cand", [trajectory("task-a", "PASS")], avg_time=1300.0)
+        base_two = root / "base_two"
+        cand_diff_set = root / "cand_diff_set"
+        write_run(base_two, "run-base",
+                  [trajectory("task-a", "PASS"), trajectory("task-b", "PASS")])
+        # Same task count (2) and much slower aggregates, but a different
+        # task set (task-z instead of task-b): must not be a verdict.
+        write_run(cand_diff_set, "run-cand",
+                  [trajectory("task-a", "PASS"), trajectory("task-z", "PASS")],
+                  avg_time=3000.0)
 
         def no_regression_exit_0():
             result = run_cli(exe, str(base), str(cand_ok))
@@ -122,6 +131,20 @@ def main():
                               "--max-task-time-percent", "50")
             check(relaxed.returncode == 0,
                   f"relaxed threshold expected 0 got {relaxed.returncode}")
+
+        def different_task_set_same_count_not_a_verdict():
+            result = run_cli(exe, str(base_two), str(cand_diff_set))
+            check(result.returncode == 0,
+                  f"different task set must exit 0 got {result.returncode}")
+            check("NOT COMPARABLE" in result.stdout, "text flags comparability")
+            as_json = run_cli(exe, str(base_two), str(cand_diff_set),
+                              "--format", "json")
+            parsed = json.loads(as_json.stdout)
+            check(parsed["task_set_comparability"]["comparable"] is False,
+                  "json comparable=false")
+            for metric in parsed["performance"]:
+                check(metric["evaluated"] is False and metric["regression"] is False,
+                      f"metric must not be evaluated: {metric['name']}")
 
         def json_format_stdout():
             result = run_cli(exe, str(base), str(cand_fail), "--format", "json")
@@ -165,6 +188,8 @@ def main():
             ("task regression exits 1", task_regression_exit_1),
             ("performance regression exits 1, threshold override works",
              perf_regression_exit_1_and_threshold_override),
+            ("same count but different task set is not comparable",
+             different_task_set_same_count_not_a_verdict),
             ("--format json emits parseable report", json_format_stdout),
             ("--json-output writes once and refuses overwrite",
              json_output_file_and_no_overwrite),

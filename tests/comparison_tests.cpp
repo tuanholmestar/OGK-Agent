@@ -12,6 +12,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -333,6 +334,9 @@ int main() {
         check(report.unchanged_count == 1, "unchanged");
         check(!report.has_regression, "no regression");
         check(comparison_exit_code(report) == 0, "exit 0");
+        check(report.task_sets_comparable, "identical task sets are comparable");
+        check(metric_by_name(report, "average_task_time_ms").evaluated,
+              "aggregate metrics evaluated for identical task sets");
     }, passed, failed);
 
     run_test("missing baseline directory is an error", []() {
@@ -601,6 +605,12 @@ int main() {
               "removed_tasks");
         check(report.unchanged_count == 1, "common task unchanged");
         check(!report.has_regression, "added/removed alone is not a regression");
+        check(!report.task_sets_comparable,
+              "equal counts with different ids are not comparable");
+        for (const auto& metric : report.performance) {
+            check(!metric.evaluated && !metric.regression,
+                  "no aggregate metric evaluated when task sets differ: " + metric.name);
+        }
     }, passed, failed);
 
     run_test("missing evaluation is treated as ERROR and noted", []() {
@@ -636,6 +646,9 @@ int main() {
         check(report.unchanged_count == 2, "both unchanged regardless of order");
         check(report.tasks[0].task_id == "task-a" && report.tasks[1].task_id == "task-b",
               "tasks sorted by id");
+        check(report.task_sets_comparable, "order-only difference keeps same task set");
+        check(metric_by_name(report, "average_task_time_ms").evaluated,
+              "metrics evaluated when only order differs");
     }, passed, failed);
 
     // ---- D. Trajectory comparison ----
@@ -841,7 +854,7 @@ int main() {
         expect_comparison_error(base, cand, negative);
     }, passed, failed);
 
-    run_test("total_tokens aggregate is skipped when task counts differ", []() {
+    run_test("all aggregate metrics are not evaluated when task counts differ", []() {
         TempDir temp;
         RunSpec baseline = single_task_run("PASS", "run-base");
         baseline.total_tokens = 1000;
@@ -851,12 +864,22 @@ int main() {
         candidate.trajectories.push_back(make_trajectory(extra));
         candidate.manifest = make_manifest(2, "run-cand");
         candidate.total_tokens = 3000;
+        candidate.average_task_time_ms = 2000.0;
         const auto [base, cand] = make_pair(temp.path, baseline, candidate);
         const ComparisonReport report = compare_runs(base, cand);
-        const auto& tokens = metric_by_name(report, "total_tokens");
-        check(!tokens.evaluated, "aggregate tokens not evaluated");
-        check(tokens.note.find("not comparable") != std::string::npos, "note explains");
-        check(any_contains(report.warnings, "task counts differ"), "warning recorded");
+        check(!report.task_sets_comparable, "different counts are not comparable");
+        for (const auto& metric : report.performance) {
+            check(!metric.evaluated && !metric.regression,
+                  "metric not evaluated: " + metric.name);
+            check(metric.note.find("not comparable") != std::string::npos,
+                  "note explains: " + metric.name);
+            check(metric.delta.has_value(), "reference delta still reported: " + metric.name);
+        }
+        check(near(*metric_by_name(report, "average_task_time_ms").delta_percent, 100.0),
+              "reference delta percent is visible but not a verdict");
+        check(any_contains(report.warnings, "Task-set comparability"), "warning recorded");
+        check(comparison_exit_code(report) == 0,
+              "non-comparable aggregates alone do not set exit 1");
     }, passed, failed);
 
     run_test("total_tokens regression is detected with equal task counts", []() {
@@ -869,6 +892,140 @@ int main() {
         const ComparisonReport report = compare_runs(base, cand);
         check(metric_by_name(report, "total_tokens").regression, "tokens regression");
         check(comparison_exit_code(report) == 1, "exit 1");
+    }, passed, failed);
+
+    run_test("equal counts but different task ids are not comparable (A,B,C vs A,B,D)", []() {
+        TempDir temp;
+        const auto make_run = [](const std::string& run_id, const std::string& third,
+                                 double avg_time) {
+            RunSpec run;
+            run.manifest = make_manifest(3, run_id);
+            run.average_task_time_ms = avg_time;
+            run.average_llm_latency_ms = 260.0;
+            run.total_tokens = 9000;
+            for (const std::string& id : {std::string("task-a"), std::string("task-b"), third}) {
+                TrajSpec spec;
+                spec.task_id = id;
+                run.trajectories.push_back(make_trajectory(spec));
+            }
+            return run;
+        };
+        // Candidate aggregates are +30% (time), +30% (llm), +80% (tokens):
+        // all would regress if the different task sets were compared.
+        RunSpec baseline = make_run("run-base", "task-c", 1000.0);
+        RunSpec candidate = make_run("run-cand", "task-d", 1300.0);
+        candidate.total_tokens = 16200;
+        const auto [base, cand] = make_pair(temp.path, baseline, candidate);
+        const ComparisonReport report = compare_runs(base, cand);
+        check(!report.task_sets_comparable, "A,B,C vs A,B,D is not comparable");
+        check(report.task_set_comparability_note.find("task sets differ") !=
+                  std::string::npos,
+              "note names the mismatch");
+        check(report.task_set_comparability_note.find("task-d") != std::string::npos,
+              "note lists added task");
+        check(report.task_set_comparability_note.find("task-c") != std::string::npos,
+              "note lists removed task");
+        for (const auto& metric : report.performance) {
+            check(!metric.evaluated && !metric.regression,
+                  "metric must not be evaluated: " + metric.name);
+            check(metric.baseline.has_value() && metric.candidate.has_value(),
+                  "values still shown: " + metric.name);
+            check(metric.delta_percent.has_value(),
+                  "reference delta percent still shown: " + metric.name);
+        }
+        check(near(*metric_by_name(report, "average_task_time_ms").delta_percent, 30.0),
+              "reference +30% visible");
+        check(!report.has_regression, "no performance verdict across different task sets");
+        check(comparison_exit_code(report) == 0, "exit 0 without comparable aggregates");
+    }, passed, failed);
+
+    run_test("task status regression is still detected when task sets differ", []() {
+        TempDir temp;
+        TrajSpec base_task;
+        base_task.task_id = "task-a";
+        TrajSpec cand_task = base_task;
+        cand_task.status = "FAIL";
+        TrajSpec removed;
+        removed.task_id = "task-c";
+        TrajSpec added;
+        added.task_id = "task-d";
+        RunSpec baseline;
+        baseline.manifest = make_manifest(2, "run-base");
+        baseline.trajectories = {make_trajectory(base_task), make_trajectory(removed)};
+        RunSpec candidate;
+        candidate.manifest = make_manifest(2, "run-cand");
+        candidate.average_task_time_ms = 5000.0;
+        candidate.trajectories = {make_trajectory(cand_task), make_trajectory(added)};
+        const auto [base, cand] = make_pair(temp.path, baseline, candidate);
+        const ComparisonReport report = compare_runs(base, cand);
+        check(report.regression_count == 1 && report.pass_to_fail == 1,
+              "common-task regression detected");
+        check(report.has_regression, "task regression sets has_regression");
+        check(comparison_exit_code(report) == 1, "exit 1 from task regression");
+        check(!metric_by_name(report, "average_task_time_ms").regression,
+              "aggregate verdict still suppressed");
+    }, passed, failed);
+
+    run_test("export failure gap prevents comparability even with equal loaded ids", []() {
+        TempDir temp;
+        // Baseline summary says 2 tasks but only task-a trajectory exists
+        // (export failure). Candidate loaded just task-a. Loaded ids match,
+        // yet the baseline's true task set is unknown.
+        RunSpec baseline = single_task_run("PASS", "run-base");
+        baseline.summary_override = json{{"total_tasks", 2},
+                                         {"passed", 2},
+                                         {"failed", 0},
+                                         {"errors", 0},
+                                         {"average_task_time_ms", 1000.0},
+                                         {"average_llm_latency_ms", 200.0},
+                                         {"total_tokens", 5000},
+                                         {"export_failures", 1}};
+        RunSpec candidate = single_task_run("PASS", "run-cand");
+        candidate.average_task_time_ms = 2000.0;
+        const auto [base, cand] = make_pair(temp.path, baseline, candidate);
+        const ComparisonReport report = compare_runs(base, cand);
+        check(!report.task_sets_comparable, "incomplete load is not comparable");
+        check(report.task_set_comparability_note.find("cannot be confirmed") !=
+                  std::string::npos,
+              "note explains unknown task set");
+        check(report.task_set_comparability_note.find("export_failures=1") !=
+                  std::string::npos,
+              "note cites export failures");
+        for (const auto& metric : report.performance) {
+            check(!metric.evaluated && !metric.regression,
+                  "metric not evaluated: " + metric.name);
+        }
+        check(comparison_exit_code(report) == 0, "no verdict from unknown task set");
+    }, passed, failed);
+
+    run_test("reports expose task-set comparability in JSON and text", []() {
+        TempDir temp;
+        RunSpec baseline = single_task_run("PASS", "run-base");
+        TrajSpec extra;
+        extra.task_id = "task-b";
+        baseline.trajectories.push_back(make_trajectory(extra));
+        baseline.manifest = make_manifest(2, "run-base");
+        RunSpec candidate = single_task_run("PASS", "run-cand");
+        TrajSpec other;
+        other.task_id = "task-z";
+        candidate.trajectories.push_back(make_trajectory(other));
+        candidate.manifest = make_manifest(2, "run-cand");
+        const auto [base, cand] = make_pair(temp.path, baseline, candidate);
+        const ComparisonReport report = compare_runs(base, cand);
+        const json reparsed = json::parse(comparison_report_to_json(report).dump());
+        check(reparsed.value("schema_version", 0) == 1, "schema stays version 1");
+        const json comparability = reparsed.value("task_set_comparability", json(nullptr));
+        check(comparability.is_object(), "comparability object present");
+        check(comparability.value("comparable", true) == false, "comparable=false");
+        check(comparability.value("note", std::string()).find("task sets differ") !=
+                  std::string::npos,
+              "json note");
+        check(comparability["baseline_task_ids"].size() == 2, "baseline ids listed");
+        check(comparability["candidate_task_ids"].size() == 2, "candidate ids listed");
+        const std::string text = comparison_report_to_text(report);
+        check(text.find("Task set comparability: NOT COMPARABLE") != std::string::npos,
+              "text comparability line");
+        check(text.find("not evaluated") != std::string::npos, "text metric note");
     }, passed, failed);
 
     // ---- F. Report output ----
@@ -933,6 +1090,73 @@ int main() {
             thrown = true;
         }
         check(thrown, "invalid output path rejected");
+    }, passed, failed);
+
+    run_test("JSON output creates missing parent directories", []() {
+        TempDir temp;
+        const ComparisonReport report = compare_single("PASS", "PASS");
+        const auto nested = temp.path / "deep" / "dirs" / "report.json";
+        write_comparison_report_json(report, nested);
+        const json parsed = json::parse(read_file_text(nested));
+        check(parsed.value("schema_version", 0) == 1, "nested report written and parseable");
+    }, passed, failed);
+
+    run_test("concurrent writers: exactly one exclusive creation succeeds", []() {
+        TempDir temp;
+        const ComparisonReport report = compare_single("PASS", "PASS");
+        const auto output_path = temp.path / "raced.json";
+        constexpr int kWriters = 8;
+        std::atomic<int> successes{0};
+        std::atomic<int> exists_errors{0};
+        std::atomic<int> other_errors{0};
+        std::atomic<bool> go{false};
+        std::vector<std::thread> writers;
+        writers.reserve(kWriters);
+        for (int i = 0; i < kWriters; ++i) {
+            writers.emplace_back([&]() {
+                while (!go.load(std::memory_order_acquire)) {
+                    std::this_thread::yield();
+                }
+                try {
+                    write_comparison_report_json(report, output_path);
+                    successes.fetch_add(1);
+                } catch (const ComparisonError& error) {
+                    if (std::string(error.what()).find("already exists") !=
+                        std::string::npos) {
+                        exists_errors.fetch_add(1);
+                    } else {
+                        other_errors.fetch_add(1);
+                    }
+                } catch (...) {
+                    other_errors.fetch_add(1);
+                }
+            });
+        }
+        go.store(true, std::memory_order_release);
+        for (auto& writer : writers) {
+            writer.join();
+        }
+        check(successes.load() == 1, "exactly one writer must succeed");
+        check(exists_errors.load() == kWriters - 1,
+              "all losers must see the already-exists error");
+        check(other_errors.load() == 0, "no unexpected errors");
+        const std::string winner_content = read_file_text(output_path);
+        const json parsed = json::parse(winner_content);
+        check(parsed.value("schema_version", 0) == 1, "winner file is complete valid JSON");
+        check(winner_content ==
+                  comparison_report_to_json(report).dump(
+                      2, ' ', false, json::error_handler_t::replace),
+              "winner file content is exactly the serialized report");
+        // A later write attempt must fail and leave the winner's bytes intact.
+        bool thrown = false;
+        try {
+            write_comparison_report_json(report, output_path);
+        } catch (const ComparisonError&) {
+            thrown = true;
+        }
+        check(thrown, "post-race write refused");
+        check(read_file_text(output_path) == winner_content,
+              "winner content unchanged after refused writes");
     }, passed, failed);
 
     run_test("report contains no trajectory assistant text", []() {

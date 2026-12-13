@@ -642,13 +642,30 @@ are exit 2), defaulting to **10** each:
 --max-token-percent <pct>        (total_tokens)
 ```
 
-Non-evaluation rules (never guess): a metric missing (`null`) on either
-side is `evaluated: false`; baseline `0` with candidate `0` evaluates to
-0%, with candidate > 0 the percent is undefined and the metric is not
-evaluated; `null` is never treated as 0. Averages remain comparable when
-task counts differ (with a warning), but the aggregate `total_tokens` is
-not evaluated when total task counts differ, because sums over different
-task sets are not equivalent.
+Non-evaluation rules (never guess):
+
+- **Task-set comparability gates every aggregate metric.** Metrics are
+  evaluated only when both runs loaded every trajectory their
+  `batch_summary.json` reports (no export-failure gaps) **and** the loaded
+  `task_id` sets are identical (order does not matter). Equal task counts
+  with different task IDs (e.g. baseline A,B,C vs candidate A,B,D) are not
+  comparable, and neither are differing counts. When either run is
+  incomplete because of export failures, the true task set is unknown —
+  matching loaded IDs are not enough — so comparability is reported as
+  unconfirmable. In all non-comparable cases every metric has
+  `evaluated: false`, `regression: false` and an explanatory note; the
+  baseline/candidate values and deltas are still shown as reference-only
+  numbers and must not be read as a regression verdict. Per-task status
+  comparison is unaffected: a common task that worsens still sets exit 1.
+  The report exposes this via `task_sets_comparable` /
+  `task_set_comparability_note` and the JSON `task_set_comparability`
+  object (`comparable`, `note`, loaded `baseline_task_ids` /
+  `candidate_task_ids`, `added_tasks`, `removed_tasks`). This is an
+  additive extension of report schema v1; existing fields are unchanged.
+- A metric missing (`null`) on either side is `evaluated: false`;
+  baseline `0` with candidate `0` evaluates to 0%, with candidate > 0 the
+  percent is undefined and the metric is not evaluated; `null` is never
+  treated as 0.
 
 ### 13.6 Reports and Exit Codes
 
@@ -658,10 +675,18 @@ Human-readable text (default) and machine-readable JSON
 contains baseline/candidate run info, thresholds, `manifest_differences`
 (field/category/baseline/candidate), compatibility warnings, the status
 summary, per-task comparisons (category, statuses, snapshots, changes),
-added/removed tasks, performance metrics, warnings, `overall_result`
+added/removed tasks, `task_set_comparability`, performance metrics,
+warnings, `overall_result`
 (`"regression"` | `"no_regression"`) and `has_regression`.
-`--json-output` refuses to overwrite an existing file (exit 2) so a
-previous report is never destroyed. No secrets are included: manifests
+`--json-output` creates the output file **exclusively** (Windows
+`CREATE_NEW`, POSIX `O_CREAT|O_EXCL`), so creation is atomic: there is no
+check-then-open race window, an existing file (including one created
+concurrently by another process) is never modified, and simultaneous
+writers to the same path yield exactly one success. The report is
+serialized before the file is created, and a write/close failure removes
+the partially written file before reporting the error (exit 2), so a
+previous report is never destroyed and no partial file masquerades as a
+valid report. No secrets are included: manifests
 never contain credentials (§4.6) and trajectory free text is excluded.
 
 Exit codes:
