@@ -219,6 +219,8 @@ void write_run(const std::filesystem::path& dir, const RunSpec& spec) {
         summary["tasks_with_token_usage"] = spec.trajectories.size();
         summary["export_failures"] = 0;
         write_text(dir / "batch_summary.json", summary.dump());
+    } else {
+        write_text(dir / "batch_summary.json", spec.summary_override->dump());
     }
     write_text(dir / "run_manifest.json", spec.manifest.dump());
     for (const auto& traj : spec.trajectories) {
