@@ -230,10 +230,16 @@ private:
         auto node = std::make_unique<Node>();
         node->kind = kind;
         expect('(');
-        node->path = parse_string_literal();
-        if (two_args) {
-            expect(',');
+        if (kind == Node::Kind::ResponseContains ||
+            kind == Node::Kind::ResponseNotContains ||
+            kind == Node::Kind::ResponseEquals) {
             node->argument = parse_string_literal();
+        } else {
+            node->path = parse_string_literal();
+            if (two_args) {
+                expect(',');
+                node->argument = parse_string_literal();
+            }
         }
         expect(')');
         return node;
