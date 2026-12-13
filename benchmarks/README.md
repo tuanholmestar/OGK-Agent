@@ -4,13 +4,14 @@ This directory contains benchmark datasets for evaluating the OGK Agent Framewor
 
 ## ogk-core
 
-The core benchmark dataset (`ogk-core/dataset.json`) contains 10 tasks designed to test fundamental agent capabilities:
+The core benchmark dataset (`ogk-core/dataset.json`) contains 11 tasks designed to test fundamental agent capabilities:
 
 ### Task Overview
 
 | ID | Difficulty | Capability Tested |
 |----|------------|-------------------|
 | calc-plain | easy | Basic calculator tool usage |
+| status-reply | easy | Response predicates (response_contains) |
 | write-exact | easy | Exact file write + file_equals evaluation |
 | write-read-back | easy | Write file + keyword recall |
 | memory-recall | easy | Memory save/search + keyword recall |
@@ -23,7 +24,7 @@ The core benchmark dataset (`ogk-core/dataset.json`) contains 10 tasks designed 
 
 ### Difficulty Distribution
 
-- **Easy (4)**: calc-plain, write-exact, write-read-back, memory-recall
+- **Easy (5)**: calc-plain, status-reply, write-exact, write-read-back, memory-recall
 - **Medium (4)**: calc-to-file, transform-copy, memory-two-facts, conditional-fix
 - **Hard (2)**: report-builder, journal-synthesis
 
@@ -47,6 +48,7 @@ The benchmark example (`examples/benchmark.cpp`) loads this dataset, generates a
 ### Evaluation Notes
 
 - Tasks use only the built-in tools: `calculator`, `write_file`, `read_file`, `memory_save`, `memory_search`
+- Functional evaluations may also check the final response directly with `response_contains(...)`, `response_not_contains(...)`, and `response_equals(...)` (exact, case-sensitive; combinable with file predicates via `!`, `&&`, `||`)
 - No shell, internet, or time tools are required
 - Temperature should be set to 0 for reproducibility (configured in the example)
 - Seed is fixed where supported by the Ollama API
@@ -63,7 +65,7 @@ The dataset uses the unified TaskLoader format (object with `tasks` array). Meta
     "name": "OGK Core Benchmark",
     "version": "1.0.0",
     "description": "...",
-    "task_count": 10,
+    "task_count": 11,
     "difficulties": { "task-id": "easy|medium|hard" }
   },
   "tasks": [ ... ]
