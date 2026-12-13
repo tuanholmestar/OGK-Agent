@@ -81,8 +81,12 @@ class FakeEnvironment final : public ogk::env::Environment {
 public:
     std::map<std::string, std::string> files;
     bool deny_reads = false;
+    bool throw_bad_alloc = false;
 
     [[nodiscard]] std::string read_text(std::string_view path) override {
+        if (throw_bad_alloc) {
+            throw std::bad_alloc();
+        }
         if (deny_reads) {
             throw ogk::env::EnvironmentError(
                 ogk::env::EnvironmentErrorKind::PermissionDenied, "denied");
@@ -675,6 +679,155 @@ int main() {
         check(missing.status == EvaluationStatus::Error, "no environment must be Error");
     }, passed, failed);
 
+    // ---- WP6.3 FunctionalEvaluator response predicates ----
+    run_test("FunctionalEvaluator response predicates", []() {
+        FakeEnvironment env;
+        env.files["result.txt"] = "255";
+        EvaluationContext ctx;
+        ctx.environment = &env;
+        ctx.final_response = "The answer is 42";
+
+        auto eval = [&](const std::string& script) {
+            return FunctionalEvaluator().evaluate(
+                make_task("f", EvalType::Functional, script), ctx).status;
+        };
+        check(eval("response_contains(\"42\")") == EvaluationStatus::Pass, "contains pass");
+        check(eval("response_contains(\"43\")") == EvaluationStatus::Fail, "contains fail");
+        check(eval("response_not_contains(\"43\")") == EvaluationStatus::Pass,
+              "not-contains pass");
+        check(eval("response_not_contains(\"42\")") == EvaluationStatus::Fail,
+              "not-contains fail");
+        check(eval("response_equals(\"The answer is 42\")") == EvaluationStatus::Pass,
+              "equals pass");
+        check(eval("response_equals(\"42\")") == EvaluationStatus::Fail, "equals fail");
+        check(eval("response_contains(\"the\")") == EvaluationStatus::Fail,
+              "matching is case-sensitive");
+        check(eval("response_equals(\"The answer is 42 \")") == EvaluationStatus::Fail,
+              "equals does not trim the final response");
+    }, passed, failed);
+
+    run_test("FunctionalEvaluator response predicates combine with files and operators", []() {
+        FakeEnvironment env;
+        env.files["result.txt"] = "255";
+        EvaluationContext ctx;
+        ctx.environment = &env;
+        ctx.final_response = "done 42";
+
+        auto eval = [&](const std::string& script) {
+            return FunctionalEvaluator().evaluate(
+                make_task("f", EvalType::Functional, script), ctx).status;
+        };
+        check(eval("response_contains(\"42\") && file_exists(\"result.txt\")") ==
+                  EvaluationStatus::Pass,
+              "response && file pass");
+        check(eval("response_contains(\"42\") && file_exists(\"nope.txt\")") ==
+                  EvaluationStatus::Fail,
+              "response && missing file fail");
+        check(eval("response_contains(\"zzz\") || file_equals(\"result.txt\", \"255\")") ==
+                  EvaluationStatus::Pass,
+              "response || file pass");
+        check(eval("!response_not_contains(\"done\")") == EvaluationStatus::Pass,
+              "not of not-contains");
+        check(eval("response_contains(\"42\") || file_exists(\"nope.txt\") && "
+                   "response_contains(\"zzz\")") == EvaluationStatus::Pass,
+              "&& binds tighter than ||");
+        check(eval("(response_contains(\"42\") || file_exists(\"nope.txt\")) && "
+                   "response_contains(\"zzz\")") == EvaluationStatus::Fail,
+              "parentheses override precedence");
+        check(eval("!(response_contains(\"42\") && file_exists(\"result.txt\"))") ==
+                  EvaluationStatus::Fail,
+              "not of true conjunction fails");
+    }, passed, failed);
+
+    run_test("FunctionalEvaluator response-only works without environment", []() {
+        EvaluationContext ctx;
+        ctx.final_response = "completed";
+        auto eval = [&](const std::string& script) {
+            return FunctionalEvaluator().evaluate(
+                make_task("f", EvalType::Functional, script), ctx).status;
+        };
+        check(eval("response_contains(\"completed\")") == EvaluationStatus::Pass,
+              "response-only contains without environment");
+        check(eval("response_equals(\"completed\") && !response_contains(\"failed\")") ==
+                  EvaluationStatus::Pass,
+              "response-only combination without environment");
+        check(eval("response_contains(\"completed\") && file_exists(\"result.txt\")") ==
+                  EvaluationStatus::Error,
+              "file predicate without environment is Error");
+        check(eval("file_exists(\"result.txt\") || response_contains(\"completed\")") ==
+                  EvaluationStatus::Error,
+              "mixed expression without environment is Error");
+        check(eval("response_contains(\"completed\") || file_exists(\"../bad.txt\")") ==
+                  EvaluationStatus::Error,
+              "malformed branch is Error even when short-circuit would pass");
+        check(eval("!file_exists(\"result.txt\") || response_contains(\"completed\")") ==
+                  EvaluationStatus::Error,
+              "file predicate anywhere requires an environment");
+    }, passed, failed);
+
+    run_test("FunctionalEvaluator response predicate empty arguments and escaping", []() {
+        EvaluationContext ctx;
+        auto eval = [&](const std::string& script) {
+            return FunctionalEvaluator().evaluate(
+                make_task("f", EvalType::Functional, script), ctx).status;
+        };
+        ctx.final_response = "anything";
+        check(eval("response_contains(\"\")") == EvaluationStatus::Error,
+              "empty contains argument is Error");
+        check(eval("response_not_contains(\"\")") == EvaluationStatus::Error,
+              "empty not-contains argument is Error");
+        check(eval("response_equals(\"\")") == EvaluationStatus::Error,
+              "empty equals argument is Error");
+
+        ctx.final_response = "line1\nline2";
+        check(eval("response_contains(\"line1\\nline2\")") == EvaluationStatus::Pass,
+              "newline escape matches");
+        ctx.final_response = "say \"hi\"";
+        check(eval("response_contains(\"say \\\"hi\\\"\")") == EvaluationStatus::Pass,
+              "quote escape matches");
+        ctx.final_response = "a\\b";
+        check(eval("response_contains(\"a\\\\b\")") == EvaluationStatus::Pass,
+              "backslash escape matches");
+    }, passed, failed);
+
+    run_test("FunctionalEvaluator diagnostics, malformed DSL, and bad_alloc", []() {
+        FakeEnvironment env;
+        env.files["result.txt"] = "255";
+        EvaluationContext ctx;
+        ctx.environment = &env;
+        ctx.final_response = "nope";
+
+        const auto failed = FunctionalEvaluator().evaluate(
+            make_task("f", EvalType::Functional, "response_contains(\"42\")"), ctx);
+        check(failed.status == EvaluationStatus::Fail, "failed predicate is Fail");
+        check(failed.message.find("response_contains") != std::string::npos &&
+                  failed.message.find("42") != std::string::npos,
+              "failure message identifies the failed predicate");
+
+        auto eval = [&](const std::string& script) {
+            return FunctionalEvaluator().evaluate(
+                make_task("f", EvalType::Functional, script), ctx).status;
+        };
+        check(eval("response_matches(\"x\")") == EvaluationStatus::Error,
+              "unsupported response function is Error");
+        check(eval("response_contains(\"x\"") == EvaluationStatus::Error,
+              "unterminated call is Error");
+        check(eval("response_contains(x)") == EvaluationStatus::Error,
+              "unquoted argument is Error");
+        check(eval("response_contains(\"x\") garbage") == EvaluationStatus::Error,
+              "trailing garbage is Error");
+
+        env.throw_bad_alloc = true;
+        bool propagated = false;
+        try {
+            (void)FunctionalEvaluator().evaluate(
+                make_task("f", EvalType::Functional, "file_exists(\"result.txt\")"), ctx);
+        } catch (const std::bad_alloc&) {
+            propagated = true;
+        }
+        check(propagated, "std::bad_alloc from the environment propagates");
+    }, passed, failed);
+
     // ---- WP5.5 HarnessRunner ----
     run_test("HarnessRunner single keyword task passes with metadata", []() {
         TempDir temp;
@@ -1184,7 +1337,7 @@ int main() {
 
     run_test("WP6.2 Dataset: load ogk-core dataset successfully", [&dataset_path]() {
         const auto tasks = TaskLoader::load_from_file(dataset_path);
-        check(tasks.size() == 10, "dataset has 10 tasks");
+        check(tasks.size() == 11, "dataset has 11 tasks");
     }, passed, failed);
 
     run_test("WP6.2 Dataset: all task IDs unique", [&dataset_path]() {
@@ -1195,11 +1348,11 @@ int main() {
         }
     }, passed, failed);
 
-    run_test("WP6.2 Dataset: difficulty map covers all 10 tasks", [&dataset_path]() {
+    run_test("WP6.2 Dataset: difficulty map covers all 11 tasks", [&dataset_path]() {
         std::ifstream in(dataset_path);
         const json dataset = json::parse(in);
         const auto& difficulties = dataset["dataset"]["difficulties"];
-        check(difficulties.size() == 10, "difficulty map has 10 entries");
+        check(difficulties.size() == 11, "difficulty map has 11 entries");
         std::set<std::string> task_ids;
         for (const auto& task : TaskLoader::load_from_file(dataset_path)) {
             task_ids.insert(task.id);
@@ -1221,7 +1374,7 @@ int main() {
             else if (d == "hard") ++hard;
             else check(false, "unknown difficulty: " + d);
         }
-        check(easy == 4, "4 easy tasks");
+        check(easy == 5, "5 easy tasks");
         check(medium == 4, "4 medium tasks");
         check(hard == 2, "2 hard tasks");
     }, passed, failed);

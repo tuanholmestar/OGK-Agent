@@ -27,9 +27,18 @@ unary:= "!" unary | primary
 primary := "(" expr ")" | atom
 atom := file_exists("path") | file_not_exists("path")
       | file_contains("path", "text") | file_equals("path", "text")
+      | response_contains("text") | response_not_contains("text")
+      | response_equals("text")
 ```
 
 - String literals support escapes `\" \\ \/ \n \t \r`.
+- Response predicates inspect `EvaluationContext::final_response` directly:
+  exact, case-sensitive substring/equality checks with no trimming.
+  Empty arguments are an evaluation ERROR. Response-only expressions work
+  without an `Environment`; expressions containing file predicates require one.
+- The whole expression is validated before evaluation (paths and empty
+  arguments), so malformed branches are ERROR even if short-circuiting
+  would skip them.
 - Paths must be relative, non-empty, and must not escape the workspace
   (`..` after lexical normalization is rejected).
 - Parse/evaluation problems return `EvaluationStatus::Error`, never throw

@@ -4,9 +4,10 @@
     "name": "OGK Core Benchmark",
     "version": "1.0.0",
     "description": "Smoke and capability benchmark for the OGK harness.",
-    "task_count": 10,
+    "task_count": 11,
     "difficulties": {
       "calc-plain": "easy",
+      "status-reply": "easy",
       "write-exact": "easy",
       "write-read-back": "easy",
       "memory-recall": "easy",
@@ -25,6 +26,14 @@
       "instruction": "Calculate 123 * 456 + 789 and reply with the result.",
       "eval_type": "keyword",
       "eval_script": "56877",
+      "max_steps": 3
+    },
+    {
+      "id": "status-reply",
+      "description": "Reply with a calculation result and completion status",
+      "instruction": "Calculate 20 + 22 and include both the result and the word done in your final reply.",
+      "eval_type": "functional",
+      "eval_script": "response_contains(\"42\") && response_contains(\"done\")",
       "max_steps": 3
     },
     {

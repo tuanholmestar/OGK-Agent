@@ -105,11 +105,12 @@ Exactly three labels are used:
 
 No other labels are permitted.
 
-### 2.5 ogk-core Dataset (10 Tasks)
+### 2.5 ogk-core Dataset (11 Tasks)
 
 | ID | Difficulty | Tools Used | Evaluation |
 |----|------------|------------|------------|
 | calc-plain | easy | calculator | keyword |
+| status-reply | easy | (none required) | response_contains |
 | write-exact | easy | write_file | file_equals |
 | write-read-back | easy | write_file | keyword |
 | memory-recall | easy | memory_save, memory_search | keyword |
@@ -120,7 +121,7 @@ No other labels are permitted.
 | report-builder | hard | calculator, write_file | file_contains |
 | journal-synthesis | hard | memory_search, write_file | file_contains |
 
-**Distribution:** 4 easy, 4 medium, 2 hard.
+**Distribution:** 5 easy, 4 medium, 2 hard.
 
 ---
 
@@ -490,4 +491,38 @@ Previously accepted IDs like `CON`, `a.`, `task@1` are now rejected. Update any 
 
 ---
 
-*End of Phase 6 Design Specification (WP6.2 baseline)*
+## 12. WP6.3 Richer Functional Evaluators
+
+The `FunctionalEvaluator` DSL gains response predicates that inspect
+`EvaluationContext::final_response` directly, without reading workspace files:
+
+- `response_contains("text")` — the exact text occurs in the final response.
+- `response_not_contains("text")` — the exact text does not occur.
+- `response_equals("text")` — the complete final response equals the text.
+
+Rules:
+
+- Matching is exact and case-sensitive; the final response is never trimmed
+  or normalized.
+- Empty arguments are an evaluation ERROR for all three predicates.
+- The full expression is validated before evaluation (workspace paths and
+  empty arguments), so a malformed branch is an ERROR even when
+  short-circuiting would skip it.
+- Response-only expressions work with `environment == nullptr`; any
+  expression containing a file predicate requires an Environment and is an
+  ERROR without one.
+- FAIL results identify the failed predicate, e.g.
+  `Functional check failed: response_contains("42")`.
+- Operator precedence (`!` > `&&` > `||`), parentheses, string escapes,
+  `std::bad_alloc` propagation, and all existing file predicates/tasks are
+  unchanged.
+
+Example (ogk-core `status-reply`, added in WP6.3):
+
+```
+response_contains("42") && response_contains("done")
+```
+
+---
+
+*End of Phase 6 Design Specification (through WP6.3)*

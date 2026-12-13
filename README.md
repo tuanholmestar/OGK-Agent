@@ -34,6 +34,11 @@ functional-DSL evaluators, `HarnessRunner`, and sequential `BatchRunner`
 with summary metrics. See
 [Phase 5 Design](docs/phase-5-design.md) and
 [Phase 5 Handover](docs/phase-5-handover.md).
+
+Phase 6 (in progress) adds the `ogk-core` benchmark dataset and run
+management (WP6.2), and response predicates (`response_contains`,
+`response_not_contains`, `response_equals`) for the functional-DSL
+evaluator (WP6.3). See [Phase 6 Design](docs/phase-6-design.md).
 Optional benchmark example: build with `-DOGK_BUILD_EXAMPLES=ON` and run
 `ogk_phase5_benchmark [tasks.json] [output_dir] [model]`.
 

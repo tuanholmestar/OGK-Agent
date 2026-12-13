@@ -40,7 +40,18 @@ public:
 };
 
 struct Node {
-    enum class Kind { FileExists, FileNotExists, FileContains, FileEquals, Not, And, Or };
+    enum class Kind {
+        FileExists,
+        FileNotExists,
+        FileContains,
+        FileEquals,
+        ResponseContains,
+        ResponseNotContains,
+        ResponseEquals,
+        Not,
+        And,
+        Or
+    };
 
     Kind kind = Kind::FileExists;
     std::string path;
@@ -206,6 +217,12 @@ private:
         } else if (name == "file_equals") {
             kind = Node::Kind::FileEquals;
             two_args = true;
+        } else if (name == "response_contains") {
+            kind = Node::Kind::ResponseContains;
+        } else if (name == "response_not_contains") {
+            kind = Node::Kind::ResponseNotContains;
+        } else if (name == "response_equals") {
+            kind = Node::Kind::ResponseEquals;
         } else {
             fail("Unsupported function '" + name + "'");
         }
@@ -213,10 +230,16 @@ private:
         auto node = std::make_unique<Node>();
         node->kind = kind;
         expect('(');
-        node->path = parse_string_literal();
-        if (two_args) {
-            expect(',');
+        if (kind == Node::Kind::ResponseContains ||
+            kind == Node::Kind::ResponseNotContains ||
+            kind == Node::Kind::ResponseEquals) {
             node->argument = parse_string_literal();
+        } else {
+            node->path = parse_string_literal();
+            if (two_args) {
+                expect(',');
+                node->argument = parse_string_literal();
+            }
         }
         expect(')');
         return node;
@@ -242,46 +265,201 @@ void validate_workspace_path(const std::string& raw_path) {
     }
 }
 
-bool evaluate_node(const Node& node, ogk::env::Environment& environment) {
-    using Kind = Node::Kind;
-    if (node.kind == Kind::And) {
-        return evaluate_node(*node.children.at(0), environment) &&
-               evaluate_node(*node.children.at(1), environment);
-    }
-    if (node.kind == Kind::Or) {
-        return evaluate_node(*node.children.at(0), environment) ||
-               evaluate_node(*node.children.at(1), environment);
-    }
-    if (node.kind == Kind::Not) {
-        return !evaluate_node(*node.children.at(0), environment);
-    }
-
-    validate_workspace_path(node.path);
-
-    std::string content;
-    bool exists = true;
-    try {
-        content = environment.read_text(node.path);
-    } catch (const ogk::env::EnvironmentError& error) {
-        if (error.kind() == ogk::env::EnvironmentErrorKind::NotFound) {
-            exists = false;
-        } else {
-            throw DslError("Cannot read '" + node.path + "': " + error.what());
+std::string escape_for_message(std::string_view text) {
+    std::string escaped;
+    escaped.reserve(text.size());
+    for (const char ch : text) {
+        switch (ch) {
+            case '\\':
+                escaped += "\\\\";
+                break;
+            case '"':
+                escaped += "\\\"";
+                break;
+            case '\n':
+                escaped += "\\n";
+                break;
+            case '\t':
+                escaped += "\\t";
+                break;
+            case '\r':
+                escaped += "\\r";
+                break;
+            default:
+                escaped.push_back(ch);
+                break;
         }
     }
+    return escaped;
+}
 
+std::string_view response_predicate_name(Node::Kind kind) {
+    switch (kind) {
+        case Node::Kind::ResponseContains:
+            return "response_contains";
+        case Node::Kind::ResponseNotContains:
+            return "response_not_contains";
+        case Node::Kind::ResponseEquals:
+            return "response_equals";
+        default:
+            return "";
+    }
+}
+
+std::string describe_node(const Node& node) {
+    using Kind = Node::Kind;
+    const auto quoted = [](const std::string& text) {
+        return "\"" + escape_for_message(text) + "\"";
+    };
     switch (node.kind) {
         case Kind::FileExists:
-            return exists;
+            return "file_exists(" + quoted(node.path) + ")";
         case Kind::FileNotExists:
-            return !exists;
+            return "file_not_exists(" + quoted(node.path) + ")";
         case Kind::FileContains:
-            return exists && content.find(node.argument) != std::string::npos;
+            return "file_contains(" + quoted(node.path) + ", " + quoted(node.argument) + ")";
         case Kind::FileEquals:
-            return exists && content == node.argument;
-        default:
+            return "file_equals(" + quoted(node.path) + ", " + quoted(node.argument) + ")";
+        case Kind::ResponseContains:
+        case Kind::ResponseNotContains:
+        case Kind::ResponseEquals:
+            return std::string(response_predicate_name(node.kind)) + "(" + quoted(node.argument) + ")";
+        case Kind::Not: {
+            const Node& child = *node.children.at(0);
+            const std::string inner = describe_node(child);
+            if (child.kind == Kind::And || child.kind == Kind::Or) {
+                return "!(" + inner + ")";
+            }
+            return "!" + inner;
+        }
+        case Kind::And:
+            return describe_node(*node.children.at(0)) + " && " + describe_node(*node.children.at(1));
+        case Kind::Or:
+            return describe_node(*node.children.at(0)) + " || " + describe_node(*node.children.at(1));
+    }
+    return "";
+}
+
+// Validates the whole parsed expression before any evaluation so that
+// malformed branches cannot be hidden by short-circuiting. Returns true
+// when the expression contains a file predicate and thus requires an
+// Environment; response-only expressions do not.
+bool validate_node(const Node& node) {
+    using Kind = Node::Kind;
+    switch (node.kind) {
+        case Kind::And:
+        case Kind::Or: {
+            const bool left = validate_node(*node.children.at(0));
+            const bool right = validate_node(*node.children.at(1));
+            return left || right;
+        }
+        case Kind::Not:
+            return validate_node(*node.children.at(0));
+        case Kind::FileExists:
+        case Kind::FileNotExists:
+        case Kind::FileContains:
+        case Kind::FileEquals:
+            validate_workspace_path(node.path);
+            return true;
+        case Kind::ResponseContains:
+        case Kind::ResponseNotContains:
+        case Kind::ResponseEquals:
+            if (node.argument.empty()) {
+                throw DslError(std::string(response_predicate_name(node.kind)) +
+                               " requires a non-empty argument");
+            }
             return false;
     }
+    return false;
+}
+
+bool evaluate_node(const Node& node, const std::string& final_response,
+                   ogk::env::Environment* environment, std::string& failure) {
+    using Kind = Node::Kind;
+    if (node.kind == Kind::And) {
+        if (!evaluate_node(*node.children.at(0), final_response, environment, failure)) {
+            return false;
+        }
+        return evaluate_node(*node.children.at(1), final_response, environment, failure);
+    }
+    if (node.kind == Kind::Or) {
+        std::string left_failure;
+        if (evaluate_node(*node.children.at(0), final_response, environment, left_failure)) {
+            return true;
+        }
+        std::string right_failure;
+        if (evaluate_node(*node.children.at(1), final_response, environment, right_failure)) {
+            return true;
+        }
+        failure = left_failure.empty() ? right_failure : left_failure;
+        return false;
+    }
+    if (node.kind == Kind::Not) {
+        std::string child_failure;
+        if (evaluate_node(*node.children.at(0), final_response, environment, child_failure)) {
+            failure = "!(" + describe_node(*node.children.at(0)) + ")";
+            return false;
+        }
+        return true;
+    }
+
+    bool result = false;
+    switch (node.kind) {
+        case Kind::ResponseContains:
+            result = final_response.find(node.argument) != std::string::npos;
+            break;
+        case Kind::ResponseNotContains:
+            result = final_response.find(node.argument) == std::string::npos;
+            break;
+        case Kind::ResponseEquals:
+            result = final_response == node.argument;
+            break;
+        case Kind::FileExists:
+        case Kind::FileNotExists:
+        case Kind::FileContains:
+        case Kind::FileEquals: {
+            if (environment == nullptr) {
+                throw DslError(
+                    "Functional evaluation requires an Environment for file predicates");
+            }
+            std::string content;
+            bool exists = true;
+            try {
+                content = environment->read_text(node.path);
+            } catch (const ogk::env::EnvironmentError& error) {
+                if (error.kind() == ogk::env::EnvironmentErrorKind::NotFound) {
+                    exists = false;
+                } else {
+                    throw DslError("Cannot read '" + node.path + "': " + error.what());
+                }
+            }
+            switch (node.kind) {
+                case Kind::FileExists:
+                    result = exists;
+                    break;
+                case Kind::FileNotExists:
+                    result = !exists;
+                    break;
+                case Kind::FileContains:
+                    result = exists && content.find(node.argument) != std::string::npos;
+                    break;
+                case Kind::FileEquals:
+                    result = exists && content == node.argument;
+                    break;
+                default:
+                    result = false;
+                    break;
+            }
+            break;
+        }
+        default:
+            result = false;
+            break;
+    }
+    if (!result) {
+        failure = describe_node(node);
+    }
+    return result;
 }
 
 EvaluationResult make_error(const std::string& message) {
@@ -327,9 +505,6 @@ EvaluationResult FunctionalEvaluator::evaluate(
     const TaskDefinition& task,
     const EvaluationContext& context
 ) const {
-    if (context.environment == nullptr) {
-        return make_error("FunctionalEvaluator requires an Environment");
-    }
     if (trim(task.eval_script).empty()) {
         return make_error("FunctionalEvaluator requires a non-empty eval_script");
     }
@@ -337,13 +512,22 @@ EvaluationResult FunctionalEvaluator::evaluate(
     try {
         DslParser parser(task.eval_script);
         const auto ast = parser.parse();
-        const bool passed = evaluate_node(*ast, *context.environment);
+        const bool needs_environment = validate_node(*ast);
+        if (needs_environment && context.environment == nullptr) {
+            return make_error(
+                "FunctionalEvaluator requires an Environment for file predicates");
+        }
+        std::string failure;
+        const bool passed =
+            evaluate_node(*ast, context.final_response, context.environment, failure);
         if (passed) {
             return EvaluationResult{EvaluationStatus::Pass,
                                     "All functional checks passed", std::nullopt};
         }
         return EvaluationResult{EvaluationStatus::Fail,
-                                "Functional checks failed", std::nullopt};
+                                failure.empty() ? "Functional checks failed"
+                                                : "Functional check failed: " + failure,
+                                std::nullopt};
     } catch (const std::bad_alloc&) {
         throw;
     } catch (const std::exception& error) {
