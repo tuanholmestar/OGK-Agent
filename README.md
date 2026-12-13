@@ -35,12 +35,16 @@ with summary metrics. See
 [Phase 5 Design](docs/phase-5-design.md) and
 [Phase 5 Handover](docs/phase-5-handover.md).
 
-Phase 6 (in progress) adds the `ogk-core` benchmark dataset and run
-management (WP6.2), and response predicates (`response_contains`,
+Phase 6 (in progress) adds the `ogk-core` benchmark dataset (11 tasks) and run
+management (WP6.2), response predicates (`response_contains`,
 `response_not_contains`, `response_equals`) for the functional-DSL
-evaluator (WP6.3). See [Phase 6 Design](docs/phase-6-design.md).
+evaluator (WP6.3), and the `ogk_compare` regression comparison tool (WP6.4)
+for manifest/trajectory diffs and performance-threshold reporting between
+two benchmark runs. See [Phase 6 Design](docs/phase-6-design.md).
 Optional benchmark example: build with `-DOGK_BUILD_EXAMPLES=ON` and run
-`ogk_phase5_benchmark [tasks.json] [output_dir] [model]`.
+`ogk_phase5_benchmark [tasks.json] [output_dir] [model]`; compare runs with
+`ogk_compare <baseline_dir> <candidate_dir>` (exit 0 = no regression,
+1 = regression, 2 = error).
 
 ## Requirements
 
@@ -82,6 +86,8 @@ The test suite contains:
 - `ogk_agent_loop_tests`
 - `ogk_loop_detector_tests`
 - `ogk_harness_tests`
+- `ogk_comparison_tests`
+- `ogk_compare_cli_tests` (when examples are built)
 - `ogk_memory_store_tests`
 - `ogk_integration_tests`
 

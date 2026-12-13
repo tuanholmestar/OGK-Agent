@@ -69,9 +69,10 @@ benchmarks/
     "name": "OGK Core Benchmark",
     "version": "1.0.0",
     "description": "Smoke and capability benchmark for the OGK harness.",
-    "task_count": 10,
+    "task_count": 11,
     "difficulties": {
       "calc-plain": "easy",
+      "status-reply": "easy",
       "write-exact": "easy",
       "write-read-back": "easy",
       "memory-recall": "easy",
@@ -171,7 +172,7 @@ Capture execution provenance for reproducibility and regression tracking (WP6.4)
   "dataset": {
     "dataset_id": "ogk-core",
     "version": "1.0.0",
-    "task_count": 10,
+    "task_count": 11,
     "tasks_hash": "fnv1a64:a1b2c3d4e5f67890"
   },
   "model": {
@@ -374,9 +375,9 @@ namespace ogk::harness {
 ### 7.3 Dataset Tests
 
 - Loads `benchmarks/ogk-core/dataset.json` successfully
-- 10 tasks, unique IDs
-- Difficulty map covers all 10 tasks
-- 4 easy, 4 medium, 2 hard
+- 11 tasks, unique IDs
+- Difficulty map covers all 11 tasks
+- 5 easy, 4 medium, 2 hard
 - `task_count` matches actual
 - All evaluation scripts valid
 
@@ -430,11 +431,11 @@ namespace ogk::harness {
 - **Manifest is advisory** — `git_commit` is configure-time, not runtime
 - **FNV-1a is not cryptographic** — suitable for change detection only
 - **Temperature 0 + seed ≠ determinism** — model-dependent behavior
-- **No regression comparison** — WP6.4 will implement comparison tool
+- **Regression comparison** — implemented in WP6.4 (`ogk_compare`, see §13)
 - **No dashboard/database** — WP6.5 will add persistence layer
 - **Sequential batch only** — parallel execution not supported
 
-### 9.2 WP6.4 (Planned)
+### 9.2 WP6.4 (Implemented, §13)
 
 - Regression comparison tool (manifest diff, trajectory diff)
 - Pass/fail delta reporting
@@ -456,7 +457,7 @@ namespace ogk::harness {
 | Path | Purpose |
 |------|---------|
 | `benchmarks/README.md` | Dataset documentation |
-| `benchmarks/ogk-core/dataset.json` | 10-task core benchmark |
+| `benchmarks/ogk-core/dataset.json` | 11-task core benchmark |
 | `examples/benchmark.cpp` | Benchmark example |
 | `docs/phase-6-design.md` | This document |
 
@@ -525,4 +526,204 @@ response_contains("42") && response_contains("done")
 
 ---
 
-*End of Phase 6 Design Specification (through WP6.3)*
+## 13. WP6.4 Regression Comparison Tool
+
+### 13.1 Purpose and Architecture
+
+`ogk_compare` compares two benchmark run directories (a baseline and a
+candidate) and reports whether the candidate regressed. It reuses the
+existing run artifacts unchanged — manifest schema v1, batch summary and
+trajectory schema v1 are read, never modified.
+
+- Library: `ogk::harness` comparison API in
+  `include/ogk/harness/comparison.hpp` /
+  `src/harness/comparison.cpp` (part of `ogk_agent` since WP6.4):
+  loading/validation, `compare_runs()`, `comparison_report_to_json()`,
+  `comparison_report_to_text()`, `comparison_exit_code()`,
+  `write_comparison_report_json()`, `ComparisonThresholds`,
+  `ComparisonError`.
+- CLI: `tools/ogk_compare.cpp`, built as the `ogk_compare` executable when
+  `OGK_BUILD_EXAMPLES=ON`. The library holds all comparison logic; the CLI
+  only parses arguments and prints/writes the report.
+- Tests: `tests/comparison_tests.cpp` (`ogk_comparison_tests`) plus
+  `tests/run_compare_tests.py` (`ogk_compare_cli_tests`, registered when
+  examples are built) for CLI exit codes. Fixtures are generated in
+  temporary directories; no Ollama server is required.
+
+### 13.2 Input Validation
+
+Each run directory must contain `run_manifest.json` and
+`batch_summary.json`, plus one `trajectory_<task_id>.json` per task
+(discovered by filename pattern, matched by the `task_id` field inside —
+file order is irrelevant). Failures raise `ComparisonError` (CLI exit 2):
+
+- missing directory/file, unreadable or malformed JSON;
+- manifest/trajectory `schema_version` other than 1;
+- missing required manifest fields (schema §4.2), batch-summary counts, or
+  metric fields (metrics may be `null`, but the key must be present);
+- `dataset` may be `null` (valid WP6.2 output) but then a compatibility
+  warning is recorded;
+- duplicate `task_id`, invalid evaluation status string, negative or
+  non-numeric metric values;
+- trajectory-file count differing from `batch_summary.total_tasks` —
+  tolerated only when `export_failures > 0` (with a warning), because
+  `BatchRunner` can legitimately fail to export a trajectory.
+
+A trajectory whose `evaluation` is `null` or absent is **not** a load
+error: it is counted as `ERROR` (matching `compute_batch_summary`
+semantics), flagged `has_evaluation: false`, and noted in the task's
+changes. Missing optional trajectory fields (`model`, `success`,
+`termination_reason`, `total_tokens`, `total_time_ms`, `steps`, `error`)
+are recorded per task under `missing_fields` instead of failing the load.
+
+### 13.3 Manifest Diff
+
+Compared fields, each reported with baseline/candidate values and a
+category: `schema_version`, `run_id`, `started_at` (metadata);
+`dataset.dataset_id`, `dataset.version`, `dataset.task_count`,
+`dataset.tasks_hash` (dataset); `model.configured`, `agent_config` (whole
+object), `tools.allowlist`, `skills.count`, `skills.fingerprint`
+(configuration); `platform.os`, `platform.arch` (environment);
+`git_commit` (provenance).
+
+Rules:
+
+- `run_id`/`started_at` differences are expected per run and are never a
+  regression.
+- Any non-metadata difference adds a **compatibility warning** explaining
+  that the runs may not be directly comparable; comparison still proceeds.
+  Manifest differences alone never set exit code 1.
+- `git_commit` is advisory provenance only (§4.5): a difference warns but
+  is not treated as proof of different runtime code.
+- A `null` dataset on one side produces `null` dataset-field diffs plus an
+  explicit "dataset metadata missing" warning.
+
+### 13.4 Task Status and Trajectory Diff
+
+Tasks are matched by `task_id`. Status ranking is
+`PASS < FAIL < ERROR` (a missing evaluation ranks as `ERROR`):
+
+| Transition | Category |
+|---|---|
+| candidate rank < baseline rank (incl. FAIL/ERROR → PASS) | improvement |
+| candidate rank > baseline rank (PASS → FAIL/ERROR, FAIL → ERROR) | regression |
+| equal ranks | unchanged |
+| only in candidate / only in baseline | added / removed |
+
+The summary reports PASS/FAIL/ERROR counts per run plus `PASS->FAIL`,
+`PASS->ERROR`, `FAIL->ERROR`, `ERROR->FAIL`, improved-to-pass, unchanged,
+regression and improvement totals. FAIL and ERROR are never merged in
+per-task reporting.
+
+Per task, the report lists human-readable changes for: evaluation status,
+model, success flag, termination reason, `total_time_ms` and
+`total_tokens` (with signed percent when both sides present and baseline
+> 0), step count, tool-action count, tool-result count, tool-result
+status counts, candidate-only errors, and evaluation-message changes.
+Assistant text and serialized tool results are never copied into the
+report (evaluation messages are truncated to 200 characters).
+
+### 13.5 Performance Thresholds
+
+Metrics: `average_task_time_ms`, `average_llm_latency_ms` (doubles) and
+`total_tokens` (from `batch_summary.json`). For each metric the report
+shows baseline, candidate, absolute delta and
+`delta_percent = (candidate - baseline) / baseline * 100`.
+An **increase** is worse for all three (time/tokens are costs).
+A metric is a regression only when `delta_percent` is **strictly greater**
+than its threshold (exactly at the threshold passes).
+
+Thresholds are CLI-configurable percentages (finite, ≥ 0; invalid values
+are exit 2), defaulting to **10** each:
+
+```
+--max-task-time-percent <pct>    (average_task_time_ms)
+--max-llm-latency-percent <pct>  (average_llm_latency_ms)
+--max-token-percent <pct>        (total_tokens)
+```
+
+Non-evaluation rules (never guess):
+
+- **Task-set comparability gates every aggregate metric.** Metrics are
+  evaluated only when both runs loaded every trajectory their
+  `batch_summary.json` reports, **neither run reports any export
+  failures** (`export_failures` must be 0 — a positive count makes
+  artifact completeness untrusted even if loaded counts match the
+  summary), **and** the loaded
+  `task_id` sets are identical (order does not matter). Equal task counts
+  with different task IDs (e.g. baseline A,B,C vs candidate A,B,D) are not
+  comparable, and neither are differing counts. When either run is
+  incomplete because of export failures, the true task set is unknown —
+  matching loaded IDs are not enough — so comparability is reported as
+  unconfirmable. In all non-comparable cases every metric has
+  `evaluated: false`, `regression: false` and an explanatory note; the
+  baseline/candidate values and deltas are still shown as reference-only
+  numbers and must not be read as a regression verdict. Per-task status
+  comparison is unaffected: a common task that worsens still sets exit 1.
+  The report exposes this via `task_sets_comparable` /
+  `task_set_comparability_note` and the JSON `task_set_comparability`
+  object (`comparable`, `note`, loaded `baseline_task_ids` /
+  `candidate_task_ids`, `added_tasks`, `removed_tasks`). This is an
+  additive extension of report schema v1; existing fields are unchanged.
+- A metric missing (`null`) on either side is `evaluated: false`;
+  baseline `0` with candidate `0` evaluates to 0%, with candidate > 0 the
+  percent is undefined and the metric is not evaluated; `null` is never
+  treated as 0.
+
+### 13.6 Reports and Exit Codes
+
+Human-readable text (default) and machine-readable JSON
+(`--format json`, `--json-output <path>`) share the same
+`ComparisonReport`. The JSON report has its own `schema_version: 1` and
+contains baseline/candidate run info, thresholds, `manifest_differences`
+(field/category/baseline/candidate), compatibility warnings, the status
+summary, per-task comparisons (category, statuses, snapshots, changes),
+added/removed tasks, `task_set_comparability`, performance metrics,
+warnings, `overall_result`
+(`"regression"` | `"no_regression"`) and `has_regression`.
+`--json-output` creates the output file **exclusively** (Windows
+`CREATE_NEW`, POSIX `O_CREAT|O_EXCL`), so creation is atomic: there is no
+check-then-open race window, an existing file (including one created
+concurrently by another process) is never modified, and simultaneous
+writers to the same path yield exactly one success. The report is
+serialized before the file is created, and a write/close failure removes
+the partially written file before reporting the error (exit 2), so a
+previous report is never destroyed and no partial file masquerades as a
+valid report. No secrets are included: manifests
+never contain credentials (§4.6) and trajectory free text is excluded.
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | Comparison completed; no task regression and no metric over threshold |
+| 1 | Regression detected (any task worsened, or any metric over threshold) |
+| 2 | Input/configuration/runtime error (bad directory, invalid args/thresholds, unwritable output) |
+
+### 13.7 Usage
+
+```bash
+cmake -S . -B build -DOGK_BUILD_EXAMPLES=ON
+cmake --build build --config Release
+
+./build/ogk_compare <baseline_dir> <candidate_dir>
+./build/ogk_compare run-v1 run-v2 --format json --json-output report.json
+./build/ogk_compare run-v1 run-v2 --max-task-time-percent 20 --max-token-percent 5
+```
+
+### 13.8 Limitations
+
+- Aggregate timing on shared/virtualized machines is noisy; treat small
+  performance deltas near the threshold as advisory.
+- Only `batch_summary.json` aggregates are compared for performance;
+  per-task time/token changes are reported in the trajectory diff but do
+  not affect thresholds or the exit code.
+- Status ranking treats ERROR as worse than FAIL; a FAIL → ERROR change
+  counts as a regression even though both are non-passing.
+- The comparator validates schema v1 artifacts only; future schema
+  versions must extend the loader deliberately.
+- No history/database: WP6.5 remains the place for trend storage.
+
+---
+
+*End of Phase 6 Design Specification (through WP6.4)*
