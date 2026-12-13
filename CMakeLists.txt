@@ -84,6 +84,7 @@ add_library(ogk_agent
     src/harness/harness_runner.cpp
     src/harness/batch_runner.cpp
     src/harness/comparison.cpp
+    src/harness/benchmark_history.cpp
 )
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -137,6 +138,15 @@ if(OGK_BUILD_EXAMPLES)
         tools/ogk_compare.cpp
     )
     target_link_libraries(ogk_compare
+        PRIVATE
+            ogk_agent
+    )
+
+    # WP6.5 benchmark history / dashboard / CI interface
+    add_executable(ogk_history
+        tools/ogk_history.cpp
+    )
+    target_link_libraries(ogk_history
         PRIVATE
             ogk_agent
     )
@@ -234,7 +244,29 @@ if(BUILD_TESTING)
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_compare_tests.py
                 $<TARGET_FILE:ogk_compare>
         )
+        add_test(
+            NAME ogk_history_cli_tests
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_history_tests.py
+                $<TARGET_FILE:ogk_history>
+        )
     endif()
+
+    # WP6.5 Benchmark History Tests
+    add_executable(ogk_history_tests
+        tests/history_tests.cpp
+    )
+
+    target_link_libraries(ogk_history_tests
+        PRIVATE
+            ogk_agent
+    )
+
+    add_test(
+        NAME ogk_history_tests
+        COMMAND ogk_history_tests
+    )
 
     # Harness HTTP Integration Tests (WP6.1: BatchRunner over real mock HTTP)
     add_executable(ogk_harness_integration_tests

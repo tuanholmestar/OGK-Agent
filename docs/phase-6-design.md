@@ -441,12 +441,15 @@ namespace ogk::harness {
 - Pass/fail delta reporting
 - Performance regression thresholds
 
-### 9.3 WP6.5 (Planned)
+### 9.3 WP6.5 (Implemented, §14)
 
-- Benchmark database (SQLite/PostgreSQL)
-- Web dashboard for run history
-- Historical trend analysis
-- API for CI/CD integration
+- Benchmark history database (SQLite, `BenchmarkHistoryStore`)
+- Standalone HTML dashboard for run history (`ogk_history dashboard`)
+- Historical trend analysis with WP6.4 comparability semantics
+- CI/CD interface: `ogk_history` CLI with stable JSON (schema_version 1)
+
+Not implemented: PostgreSQL, ORM, REST/web server (deliberately out of
+scope — see §14.8).
 
 ---
 
@@ -722,8 +725,287 @@ cmake --build build --config Release
   counts as a regression even though both are non-passing.
 - The comparator validates schema v1 artifacts only; future schema
   versions must extend the loader deliberately.
-- No history/database: WP6.5 remains the place for trend storage.
+- No history/database: WP6.5 remains the place for trend storage. *(WP6.5
+  implemented this in §14.)*
 
 ---
 
-*End of Phase 6 Design Specification (through WP6.4)*
+## 14. WP6.5 Benchmark History, Dashboard & CI/CD Interface
+
+### 14.1 Architecture and decisions
+
+| Decision | Choice | Rationale |
+|---|---|---|
+| Database | SQLite only (existing `SQLite3` dependency) | No new service/dependency; matches `SQLiteMemoryStore` conventions (RAII handle/statement/transaction, prepared statements, `PRAGMA foreign_keys`) |
+| ORM / PostgreSQL | None | YAGNI for a single-file embedded store |
+| HTTP/REST server | None | Library + CLI JSON is the CI/CD interface; dashboard is a static file |
+| Dashboard | Standalone HTML, inline CSS/JS, canvas charts, no CDN/network | Opens directly in a browser; repo has no web stack |
+| Regression verdicts | Stay in WP6.4 `ogk_compare` | One semantics owner; WP6.5 trend only reports deltas + comparability |
+
+Components:
+
+- Library: `ogk::harness::BenchmarkHistoryStore` in
+  `include/ogk/harness/benchmark_history.hpp` /
+  `src/harness/benchmark_history.cpp` (part of `ogk_agent` since WP6.5).
+- CLI: `tools/ogk_history.cpp` → `ogk_history` executable (built with
+  `OGK_BUILD_EXAMPLES=ON`, like `ogk_compare`).
+- Tests: `tests/history_tests.cpp` (`ogk_history_tests`, always built with
+  testing) and `tests/run_history_tests.py` (`ogk_history_cli_tests`,
+  registered when examples are built — so the existing Linux CI job that
+  configures with `-DOGK_BUILD_EXAMPLES=ON` runs the full suite unchanged).
+
+### 14.2 Database schema (schema_version 1, `PRAGMA user_version = 1`)
+
+Opening a database creates schema v1 if absent; a higher `user_version`
+is rejected with `DatabaseError`. There is no general migration framework:
+future schema changes must bump `user_version` and add an explicit upgrade
+path (none needed yet).
+
+```sql
+CREATE TABLE runs (
+  run_id TEXT PRIMARY KEY,
+  started_at TEXT NOT NULL,
+  dataset_id TEXT, dataset_version TEXT, dataset_task_count INTEGER, tasks_hash TEXT,
+  model_configured TEXT NOT NULL,
+  manifest_schema_version INTEGER NOT NULL,
+  git_commit TEXT, platform_os TEXT, platform_arch TEXT,
+  skills_count INTEGER, skills_fingerprint TEXT,
+  total_tasks INTEGER NOT NULL, passed INTEGER NOT NULL,
+  failed INTEGER NOT NULL, errors INTEGER NOT NULL,
+  overall_success_rate REAL, evaluable_success_rate REAL,
+  average_task_time_ms REAL, average_llm_latency_ms REAL, total_tokens INTEGER,
+  tasks_with_token_usage INTEGER NOT NULL, export_failures INTEGER NOT NULL,
+  manifest_json TEXT NOT NULL, summary_json TEXT NOT NULL,
+  artifact_fingerprint TEXT NOT NULL,
+  agent_config_json TEXT, tools_json TEXT,
+  imported_at_unix_ms INTEGER NOT NULL, source_directory TEXT NOT NULL
+);
+CREATE TABLE task_results (
+  run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+  task_id TEXT NOT NULL,
+  status TEXT NOT NULL,                 -- effective PASS/FAIL/ERROR
+  has_evaluation INTEGER NOT NULL,
+  evaluation_status TEXT,               -- null when no evaluation present
+  model TEXT, success INTEGER, termination_reason TEXT,
+  total_tokens INTEGER, total_time_ms INTEGER,
+  step_count INTEGER NOT NULL, tool_action_count INTEGER NOT NULL,
+  tool_result_count INTEGER NOT NULL,
+  evaluation_message TEXT NOT NULL,     -- truncated to 200 chars at import
+  PRIMARY KEY(run_id, task_id)
+);
+CREATE INDEX idx_runs_started_at ON runs(started_at);
+CREATE INDEX idx_runs_dataset ON runs(dataset_id, dataset_version);
+CREATE INDEX idx_runs_model ON runs(model_configured);
+CREATE INDEX idx_tasks_status ON task_results(status);
+```
+
+Notes:
+
+- Normalized columns hold everything the queries/dashboard need;
+  `manifest_json`/`summary_json` hold **sanitized allowlist copies** (not
+  the raw files): only schema-v1 provenance/configuration fields are kept
+  (top-level `schema_version, run_id, started_at, dataset, model,
+  agent_config, tools, skills, git_commit, platform`; `agent_config` and
+  the summary likewise restricted to their known keys), and any key whose
+  normalized name matches a credential pattern (`api_key`,
+  `access_token`, `password`, `authorization`, `client_secret`, …, exact
+  key match — `max_tokens` is *not* a credential) is dropped at every
+  nesting level. Sanitization runs before persistence and again on read,
+  so planted secret-shaped keys in otherwise-valid artifacts never reach
+  SQLite, `show` JSON, or the dashboard. This is a defense-in-depth
+  allowlist, not a proof that kept free-text fields (e.g. skill directory
+  names, chat stop strings) can never contain sensitive data — see
+  §14.8.
+- Trajectories are stored **normalized and sanitized**: step assistant
+  text, tool arguments/results and other free text never enter the
+  database. This deliberately deviates from "store the raw trajectory":
+  raw step text can contain user content/secrets, and nothing in WP6.5
+  needs it.
+- `dataset_*` columns are NULL when the manifest `dataset` is null.
+- `artifact_fingerprint` is FNV-1a (change detection only, cf. §4.4) over
+  the canonical dumps of the sanitized manifest, the sanitized summary
+  and **every stored sanitized task field** (`task_id`, effective status,
+  `has_evaluation`, `evaluation_status`, `model`, `success`,
+  `termination_reason`, `total_tokens`, `total_time_ms`, step/tool-action/
+  tool-result counts, truncated `evaluation_message`). Changing any one
+  of those fields for an existing `run_id` is a conflicting duplicate
+  (§14.3); step text/tool payloads are not hashed (they are not stored).
+
+### 14.3 Import workflow (`BenchmarkHistoryStore::import_run`)
+
+1. **Validate first, outside any transaction**, reusing WP6.4 validation
+   semantics (schema_version 1 for manifest/summary/trajectories; required
+   manifest fields; metric keys present but nullable; duplicate `task_id`
+   rejected; trajectory count must equal `batch_summary.total_tasks`
+   unless `export_failures > 0`, WP6.4 §13.2). One deliberate tightening:
+   `passed+failed+errors != total_tasks` is an import error (WP6.4 only
+   warns), because stored aggregates are queried as ground truth.
+   Runs with `export_failures > 0` and missing trajectories import their
+   loaded tasks (trend marks them incomplete).
+2. **Single `BEGIN IMMEDIATE` transaction** inserts the `runs` row and all
+   `task_results` rows; any failure rolls back everything — a run is
+   never stored half-imported.
+3. **Duplicates:** re-importing artifacts with the same `artifact_fingerprint`
+   returns `ImportOutcome::AlreadyExists` and changes nothing (exit 0).
+   The same `run_id` with different content throws
+   `HistoryError(DuplicateRun)`; existing data is never overwritten.
+
+Error taxonomy (`HistoryError::Kind`): `InputError` (missing run dir/file,
+trajectory-count mismatch with `export_failures == 0`), `ValidationError`
+(malformed/inconsistent artifacts), `DuplicateRun`, `NotFound`,
+`IoError` (dashboard output), `DatabaseError` (SQLite). Artifact files
+and their schemas are never modified, and `ogk_benchmark` behavior is
+unchanged (import is a separate, opt-in step — §14.7).
+
+### 14.4 Query API and trend analysis
+
+- `list_runs(filter)` — all runs matching optional dataset id/version,
+  model, and inclusive `started_from`/`started_to` bounds (lexicographic
+  on ISO-8601 `started_at`), ordered by `started_at, imported_at, run_id`.
+- `get_run(run_id)` → `RunDetail` (record + tasks ordered by `task_id` +
+  stored manifest/summary JSON), or `nullopt`.
+- `get_task_results(run_id)` — throws `NotFound` for unknown runs.
+- `overview()` — totals (runs, tasks, PASS/FAIL/ERROR), success rate
+  (`passed/total_tasks`, null at 0 tasks), **unweighted mean across runs**
+  of the per-run average task time / LLM latency (null when no run reports
+  them), and total tokens summed over runs that report them.
+- Missing metrics are `null` end-to-end (JSON `null`), never 0.
+- `trend(filter)` — chronological `TrendPoint`s plus one
+  `TrendTransition` per consecutive pair with success-rate / task-time /
+  LLM-latency / token deltas and delta-percent
+  (`(to-from)/from*100`; from=0,to=0 → 0%, from=0,to>0 → null, mirroring
+  WP6.4 §13.5). A transition is `comparable` only when dataset
+  id/version/`tasks_hash` match (both-null dataset is *not* comparable),
+  task-id sets are identical, and both runs are complete
+  (`export_failures == 0` and loaded tasks == summary total). Deltas are
+  still shown when not comparable, flagged via `comparable: false` and
+  per-transition warnings. Trend never emits a regression verdict — use
+  `ogk_compare` on the two run directories for that.
+
+### 14.5 Dashboard
+
+`write_dashboard_html(path)` (CLI: `dashboard --output`) writes one
+standalone HTML file: overview cards, filterable/sortable run table,
+four canvas trend charts (success rate, average task time, average LLM
+latency, total tokens; missing values break the line), dataset/model
+filters, and a per-run details panel (metadata + task table). Data is
+embedded as JSON in a `<script type="application/json">` block with `<`
+escaped (`\u003c`); the page script renders with `textContent` only, so
+stored strings cannot inject markup. No raw trajectory text or secrets
+are included (§14.2). An empty database renders an explicit empty-state
+message. Output uses exclusive-create (WP6.4 pattern): an existing file
+is refused, never overwritten.
+
+### 14.6 CLI and JSON interface (`ogk_history`)
+
+```bash
+ogk_history import <run_dir> --database <db_path>          [--format text|json]
+ogk_history list   [--database <db>] [--dataset <id>] [--model <name>]
+                   [--from <iso>] [--to <iso>] [--format text|json]
+ogk_history show <run_id> --database <db>                  [--format text|json]
+ogk_history trend  [--database <db>] [same filters]        [--format text|json]
+ogk_history overview --database <db>                       [--format text|json]
+ogk_history dashboard --database <db> --output <html_path>
+ogk_history <command> --help
+```
+
+Options accept `--opt value` and `--opt=value`. `--database` defaults to
+`ogk_history.db`. Read commands (`list/show/trend/overview/dashboard`)
+fail with exit 3 when the database file does not exist instead of
+creating an empty one; `import` creates it (parent directory must exist).
+
+Exit codes: `0` success (including identical re-import), `2` invalid
+arguments / invalid run data / duplicate-with-different-content / run not
+found, `3` runtime/database/IO errors (missing database, dashboard
+overwrite refused).
+
+JSON output (stdout only; diagnostics go to stderr) carries
+`"schema_version": 1` in every object:
+
+- `import`: `{schema_version, outcome: "imported"|"already_exists", run_id, task_count}`
+- `list`: `{schema_version, runs: [run_record, ...]}` — run records include
+  `run_id, started_at, dataset_id, dataset_version, dataset_task_count,
+  tasks_hash, model_configured, manifest_schema_version, git_commit,
+  platform_os/arch, skills_count/fingerprint, total_tasks, passed, failed,
+  errors, success_rate, overall_success_rate, evaluable_success_rate,
+  average_task_time_ms, average_llm_latency_ms, total_tokens,
+  tasks_with_token_usage, export_failures, imported_at_unix_ms,
+  source_directory` (nullable fields are JSON `null`).
+- `show`: `{schema_version, run: run_record, tasks: [task_record, ...],
+  manifest, summary}` (both sanitized allowlist copies, §14.2) — task records include `run_id, task_id, status,
+  has_evaluation, evaluation_status, model, success, termination_reason,
+  total_tokens, total_time_ms, step_count, tool_action_count,
+  tool_result_count, evaluation_message` (200-char truncated).
+- `overview`: `{schema_version, total_runs, total_tasks, passed, failed,
+  errors, success_rate, average_task_time_ms, average_llm_latency_ms,
+  runs_with_task_time, runs_with_llm_latency, total_tokens,
+  runs_with_token_usage}`.
+- `trend`: `{schema_version, points: [...], transitions: [{from_run_id,
+  to_run_id, comparable, warnings, success_rate_delta,
+  average_task_time_ms_delta(+_percent), average_llm_latency_ms_delta(+_percent),
+  total_tokens_delta(+_percent)}], warnings: [...]}`.
+
+`ogk_compare` is unchanged.
+
+### 14.7 Integration with benchmark workflow
+
+```
+ogk_benchmark → run artifacts → ogk_history import → SQLite db
+              → list/show/trend/overview (JSON for CI) → dashboard HTML
+```
+
+No automatic import is wired into `ogk_benchmark` (deliberate): the
+benchmark's exit code and artifacts must not depend on history-database
+availability, and an explicit import step keeps failure domains separate.
+CI can run `ogk_history import … && ogk_history trend --format json …`
+after a benchmark run; `ogk_compare` remains the regression gate.
+
+### 14.8 Limitations / not implemented
+
+- No REST API, web server, PostgreSQL, or ORM (see §14.1 decisions —
+  the CLI/library JSON interface is the CI/CD contract).
+- No automatic import from `ogk_benchmark` (§14.7).
+- Raw trajectories are not archived (sanitized snapshots only, §14.2);
+  full-fidelity replay remains the artifact directories' job.
+- Trend comparability requires identical `tasks_hash`; runs whose
+  manifest dataset is null are never comparable (unknown task set), even
+  if loaded task ids match.
+- Overview time/latency means are unweighted per-run means of reported
+  averages, not task-weighted estimates.
+- Sorting/filtering timestamps is lexicographic on the stored ISO-8601
+  string; malformed `started_at` formats are not validated beyond being
+  a string (same as WP6.4).
+- Concurrent writers: SQLite `BEGIN IMMEDIATE` + `busy_timeout` serializes
+  imports; no cross-process schema migration exists beyond v1.
+- Manifest sanitization is allowlist-based (§14.2): it drops unknown keys
+  and credential-shaped key names, but cannot prove kept free-text fields
+  are secret-free. Databases written before sanitization existed keep
+  their stored bytes at rest (reads re-sanitize before export); WP6.5 was
+  unmerged at the time of the fix, so no released databases are affected.
+
+### 14.9 Testing
+
+- `ogk_history_tests` (C++, 17 cases): fresh DB/schema, empty-overview
+  null safety, import + effective statuses (missing evaluation → ERROR),
+  identical vs differing duplicates, **per-field conflicting duplicates**
+  (model/success/termination_reason/step/tool-action/tool-result counts/
+  evaluation_status each rejected as `DuplicateRun`),
+  **manifest secret sanitization** (planted `api_key`/`access_token`/
+  `password`/`authorization`/`client_secret` at root and nested levels
+  absent from SQLite file bytes, `show` JSON and dashboard, safe
+  provenance kept), malformed manifest, missing
+  trajectory (`export_failures` 0 vs >0), no partial runs, filters and
+  chronological ordering, unknown-run lookups, trend comparability
+  (dataset change, task-set change), missing-metric null deltas,
+  zero-task/null-dataset runs, unwritable database, dashboard
+  empty/populated/no-overwrite/sanitization (step-text marker and
+  `</script>` injection), persistence across reopen.
+- `ogk_history_cli_tests` (Python, 10 cases): `--help` (top-level and
+  per-command), import/re-import/list/show JSON, trend/overview JSON,
+  filters, invalid arguments (exit 2), missing database (exit 3, file not
+  created), unknown run (exit 2), malformed run import (exit 2, nothing
+  stored), dashboard write-once + sanitization, JSON-stdout purity,
+  secret-manifest sanitization end-to-end.
+- All pre-existing suites (Phase 2–5, WP6.2–6.4) run unchanged in the
+  same CTest invocation; Linux CI (`-DOGK_BUILD_EXAMPLES=ON`) is the
+  reference execution environment.

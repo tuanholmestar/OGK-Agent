@@ -151,3 +151,44 @@ with `--max-task-time-percent 25` it passes (exit 0).
 
 See [Phase 6 Design §13](../docs/phase-6-design.md#13-wp64-regression-comparison-tool)
 for the full report schema and semantics.
+
+### Benchmark History (WP6.5)
+
+Record finished runs in a SQLite history database and query trends or
+generate a dashboard with `ogk_history` (built with examples enabled).
+Import is transactional and idempotent for identical artifacts; the same
+`run_id` with different content is rejected, never overwritten. Raw
+trajectory step text is not stored — only sanitized per-task snapshots,
+so the dashboard and JSON output contain no thought/secrets.
+
+```bash
+# Record a run (creates the database), then inspect history in CI
+./build/ogk_history import benchmark_results/run-<id> --database ogk_history.db
+
+# Human-readable listing / details / overview
+./build/ogk_history list --database ogk_history.db
+./build/ogk_history show <run_id> --database ogk_history.db
+./build/ogk_history overview --database ogk_history.db
+
+# Trend analysis as stable JSON (schema_version 1) for CI systems
+./build/ogk_history trend --database ogk_history.db --format json
+
+# Standalone dashboard (single HTML file, no server, no network;
+# refuses to overwrite an existing file)
+./build/ogk_history dashboard --database ogk_history.db --output dashboard.html
+```
+
+Filters: `--dataset`, `--model`, `--from`, `--to` on `list`/`trend`
+(chronological by `started_at`). Trend transitions report per-metric
+deltas (missing metrics stay `null`, never 0) and are marked
+`comparable` only when dataset id/version/`tasks_hash`, the task set and
+artifact completeness all match — otherwise deltas are reference-only
+with warnings, and no regression verdict is produced (that remains
+`ogk_compare`'s job). Exit codes: 0 success, 2 invalid input /
+duplicate-with-different-content / unknown run, 3 runtime/database
+error. Read commands fail (exit 3) on a missing database instead of
+creating an empty one. `ogk_benchmark` itself is unchanged and does not
+auto-import, so benchmark results never depend on the history database.
+
+See [Phase 6 Design §14](../docs/phase-6-design.md#14-wp65-benchmark-history-dashboard--cicd-interface)
+for the schema, JSON API, and limitations.
