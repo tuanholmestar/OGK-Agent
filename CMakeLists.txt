@@ -83,6 +83,7 @@ add_library(ogk_agent
     src/harness/trajectory.cpp
     src/harness/harness_runner.cpp
     src/harness/batch_runner.cpp
+    src/harness/comparison.cpp
 )
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -127,6 +128,15 @@ if(OGK_BUILD_EXAMPLES)
         examples/benchmark.cpp
     )
     target_link_libraries(ogk_benchmark
+        PRIVATE
+            ogk_agent
+    )
+
+    # WP6.4 regression comparison tool
+    add_executable(ogk_compare
+        tools/ogk_compare.cpp
+    )
+    target_link_libraries(ogk_compare
         PRIVATE
             ogk_agent
     )
@@ -200,6 +210,31 @@ if(BUILD_TESTING)
         NAME ogk_harness_tests
         COMMAND ogk_harness_tests
     )
+
+    # WP6.4 Regression Comparison Tests
+    add_executable(ogk_comparison_tests
+        tests/comparison_tests.cpp
+    )
+
+    target_link_libraries(ogk_comparison_tests
+        PRIVATE
+            ogk_agent
+    )
+
+    add_test(
+        NAME ogk_comparison_tests
+        COMMAND ogk_comparison_tests
+    )
+
+    if(OGK_BUILD_EXAMPLES)
+        add_test(
+            NAME ogk_compare_cli_tests
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_compare_tests.py
+                $<TARGET_FILE:ogk_compare>
+        )
+    endif()
 
     # Harness HTTP Integration Tests (WP6.1: BatchRunner over real mock HTTP)
     add_executable(ogk_harness_integration_tests

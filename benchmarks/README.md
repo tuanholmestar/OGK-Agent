@@ -79,3 +79,69 @@ All task IDs pass the unified workspace ID validation (`is_valid_workspace_id`):
 - Chars in `[A-Za-z0-9._-]`
 - Not dot-only, no trailing dot
 - Stem before first dot not a reserved Windows name (CON, PRN, AUX, NUL, COM1-9, LPT1-9)
+
+### Comparing Two Runs (WP6.4)
+
+After running the benchmark twice (baseline and candidate), compare the two
+run directories with `ogk_compare`. It reads `run_manifest.json`,
+`batch_summary.json` and every `trajectory_<task_id>.json` in each
+directory — the run artifacts are never modified.
+
+```bash
+# Build (includes ogk_compare when examples are enabled)
+cmake -S . -B build -DOGK_BUILD_EXAMPLES=ON
+cmake --build build --config Release
+
+# Human-readable report
+./build/ogk_compare benchmark_results/run-<baseline> benchmark_results/run-<candidate>
+
+# JSON report on stdout and to a file (file must not already exist)
+./build/ogk_compare <baseline_dir> <candidate_dir> --format json --json-output report.json
+
+# Custom performance thresholds (percent increase tolerated, default 10 each)
+./build/ogk_compare <baseline_dir> <candidate_dir> \
+    --max-task-time-percent 20 \
+    --max-llm-latency-percent 15 \
+    --max-token-percent 5
+```
+
+**What the report shows**
+
+- **Manifest differences** — model, dataset id/version/`tasks_hash`, agent
+  config, tool allowlist, skills fingerprint, platform and git commit,
+  each tagged metadata/dataset/configuration/environment/provenance.
+  Differences produce compatibility *warnings* (the runs may not be
+  directly comparable) but never block the comparison and never count as
+  a regression by themselves. `run_id`/`started_at` differences are
+  expected metadata. `git_commit` is advisory provenance only.
+- **Status delta** — PASS/FAIL/ERROR counts per run and the transitions
+  between them. A task that worsens (PASS→FAIL, PASS→ERROR, FAIL→ERROR)
+  is a **regression**; one that improves (→PASS, ERROR→FAIL) is an
+  improvement; tasks present in only one run are listed as added/removed.
+  A trajectory with no evaluation counts as ERROR and is flagged.
+- **Trajectory changes per task** — evaluation status, termination
+  reason, time/tokens (with %), step and tool usage changes. Raw
+  assistant text and tool results are never dumped into the report.
+- **Performance** — `average_task_time_ms`, `average_llm_latency_ms` and
+  `total_tokens` from `batch_summary.json`, each with baseline, candidate,
+  absolute delta and `delta % = (candidate − baseline) / baseline × 100`.
+  An increase strictly above the configured threshold is a performance
+  regression; exactly at the threshold passes. Missing (`null`) metrics
+  are never treated as 0 and are reported as not evaluated. `total_tokens`
+  is skipped when the two runs have different task counts, because sums
+  over different task sets are not comparable.
+
+**Exit codes** (useful in CI)
+
+| Code | Meaning |
+|---|---|
+| 0 | No regression beyond thresholds |
+| 1 | Regression: a task worsened, or a metric exceeded its threshold |
+| 2 | Error: missing/invalid run data, bad arguments, or unwritable output |
+
+Example: baseline average task time 1000 ms, candidate 1200 ms →
+`+20%`. With the default 10% threshold this is a regression (exit 1);
+with `--max-task-time-percent 25` it passes (exit 0).
+
+See [Phase 6 Design §13](../docs/phase-6-design.md#13-wp64-regression-comparison-tool)
+for the full report schema and semantics.
