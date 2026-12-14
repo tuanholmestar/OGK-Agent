@@ -8,6 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
@@ -162,8 +163,15 @@ int main()
               "schema must reject undeclared fields");
         check(parameters["properties"]["arguments"]["maxItems"] == 64,
               "arguments maxItems must be 64");
-        check(parameters["required"].contains("executable") &&
-              parameters["required"].contains("arguments"),
+        // Membership, not order: JSON Schema gives "required" element
+        // order no meaning. (basic_json::contains() is object-key lookup
+        // and always returns false on an array, so use std::find.)
+        const auto& required = parameters["required"];
+        check(required.is_array() && required.size() == 2 &&
+                  std::find(required.begin(), required.end(),
+                            json("executable")) != required.end() &&
+                  std::find(required.begin(), required.end(),
+                            json("arguments")) != required.end(),
               "both fields must be required");
     });
 
