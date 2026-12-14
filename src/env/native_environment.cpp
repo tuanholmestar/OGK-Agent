@@ -1077,6 +1077,13 @@ ProcessResult NativeEnvironment::run_process(const ProcessRequest& request) {
         impl_->executable_allowlist,
         impl_->environment_variable_allowlist
     );
+#elif defined(_WIN32)
+    return run_process_windows(
+        request,
+        impl_->workspace_root,
+        impl_->executable_allowlist,
+        impl_->environment_variable_allowlist
+    );
 #else
     (void)request;
     throw_error(
