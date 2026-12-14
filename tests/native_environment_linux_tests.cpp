@@ -1,4 +1,5 @@
 #include <ogk/env/native_environment.hpp>
+#include <ogk/tools/exec_tool.hpp>
 #include <ogk/tools/read_file_tool.hpp>
 
 #include <chrono>
@@ -31,7 +32,11 @@ using ogk::env::NativeEnvironment;
 using ogk::env::ProcessRequest;
 using ogk::env::ProcessResult;
 using ogk::env::ProcessStopReason;
+using ogk::tools::ExecTool;
+using ogk::tools::ExecToolConfig;
+using ogk::tools::ErrorCode;
 using ogk::tools::ReadFileTool;
+using ogk::tools::ToolResult;
 
 std::filesystem::path test_executable;
 int total_tests = 0;
@@ -285,6 +290,12 @@ int child_main(int argc, char* argv[])
         const char* value = std::getenv(argv[2]);
         std::cout << (value == nullptr ? "<missing>" : value);
         std::cout.flush();
+        return 0;
+    }
+    if (mode == "--child-invalid-utf8") {
+        const unsigned char invalid = 0xFF;
+        (void)::write(STDOUT_FILENO, &invalid, 1);
+        (void)::write(STDERR_FILENO, "stderr-valid", 12);
         return 0;
     }
     return 2;
@@ -1111,6 +1122,155 @@ void test_passes_only_allowlisted_environment_variables()
     );
 }
 
+ToolResult run_exec_tool(
+    NativeEnvironment& environment,
+    std::vector<std::string> arguments,
+    ExecToolConfig config = {}
+)
+{
+    ExecTool tool(environment, config);
+    nlohmann::json arguments_json{
+        {"executable", test_executable.string()},
+        {"arguments", arguments}
+    };
+    return tool.execute(arguments_json);
+}
+
+void test_exec_tool_runs_allowlisted_executable()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+
+    const ToolResult result = run_exec_tool(
+        environment, {"--child-streams"});
+    check(result.success(), "ExecTool should succeed for an allowlisted executable");
+    check(result.data()["exit_code"] == 0, "ExecTool should report exit code 0");
+    check(result.data()["stdout"] == "stdout-exact",
+          "ExecTool should capture stdout exactly");
+    check(result.data()["stderr"] == "stderr-exact",
+          "ExecTool should capture stderr exactly");
+    check(result.data()["truncated"] == false,
+          "small output must not be process-truncated");
+    check(result.data()["response_truncated"] == false,
+          "small output must not be response-truncated");
+    check(result.data()["stdout_captured_size_bytes"] == 12,
+          "ExecTool should preserve the original stdout size");
+}
+
+void test_exec_tool_passes_arguments_without_shell_interpretation()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+    const std::string argument = "literal; $HOME && not-a-command";
+
+    const ToolResult result = run_exec_tool(
+        environment, {"--child-echo-argument", argument});
+    check(result.success(), "ExecTool should succeed for a literal argument");
+    check(result.data()["stdout"] == argument,
+          "an argument containing shell syntax should arrive unchanged as data");
+}
+
+void test_exec_tool_returns_nonzero_exit_code_as_success()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+
+    const ToolResult result = run_exec_tool(
+        environment, {"--child-exit", "23"});
+    check(result.success(),
+          "a non-zero exit code is not a Tool execution failure");
+    check(result.data()["exit_code"] == 23,
+          "the non-zero exit code should be preserved");
+}
+
+void test_exec_tool_timeout_maps_to_timeout_error()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+    ExecToolConfig config;
+    config.timeout = 100ms;
+
+    const ToolResult result = run_exec_tool(
+        environment, {"--child-sleep"}, config);
+    check(!result.success(), "a timed-out process must be an error result");
+    check(result.error().has_value() &&
+          result.error()->code == ErrorCode::Timeout,
+          "timeout should map to ErrorCode::Timeout");
+    check(result.data().is_null(), "timeout must not expose partial output");
+}
+
+void test_exec_tool_stdout_limit_truncates_process_output()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+    ExecToolConfig config;
+    config.timeout = 2s;
+    config.stdout_limit_bytes = 64;
+    config.stderr_limit_bytes = 1024;
+
+    const ToolResult result = run_exec_tool(
+        environment, {"--child-large-stdout"}, config);
+    check(result.success(), "output-limit termination should still succeed");
+    check(result.data()["truncated"] == true,
+          "process truncation should be reported");
+    check(result.data()["response_truncated"] == false,
+          "64 captured bytes must fit the response budget");
+    check(result.data()["exit_code"].is_null(),
+          "a forcibly stopped process has no exit code");
+    check(result.data()["stdout"].get<std::string>().size() == 64,
+          "stdout should stop at its configured limit");
+    check(result.data()["stdout_captured_size_bytes"] == 64,
+          "original size is the captured (process-truncated) size");
+}
+
+void test_exec_tool_stderr_limit_truncates_process_output()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+    ExecToolConfig config;
+    config.timeout = 2s;
+    config.stdout_limit_bytes = 1024;
+    config.stderr_limit_bytes = 64;
+
+    const ToolResult result = run_exec_tool(
+        environment, {"--child-large-stderr-after-stdout"}, config);
+    check(result.success(), "stderr limit termination should still succeed");
+    check(result.data()["truncated"] == true,
+          "process truncation should be reported for stderr");
+    check(result.data()["stdout"] == "stdout-before-limit",
+          "stdout below its own limit should remain intact");
+    check(result.data()["stderr"].get<std::string>().size() == 64,
+          "stderr should stop at its configured limit");
+}
+
+void test_exec_tool_rejects_executable_outside_allowlist()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {}, {});
+
+    const ToolResult result = run_exec_tool(
+        environment, {"--child-exit", "0"});
+    check(!result.success(), "a non-allowlisted executable must be rejected");
+    check(result.error().has_value() &&
+          result.error()->code == ErrorCode::PermissionDenied,
+          "allowlist rejection should map to PermissionDenied");
+}
+
+void test_exec_tool_invalid_utf8_output_fails_without_streams()
+{
+    TemporaryWorkspace fixture;
+    NativeEnvironment environment(fixture.root(), {test_executable}, {});
+
+    const ToolResult result = run_exec_tool(
+        environment, {"--child-invalid-utf8"});
+    check(!result.success(), "invalid UTF-8 output must fail (P3-D50)");
+    check(result.error().has_value() &&
+          result.error()->code == ErrorCode::ExecutionFailed,
+          "invalid UTF-8 output should map to ExecutionFailed");
+    check(result.data().is_null(),
+          "neither stream may be exposed when one is invalid UTF-8");
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -1175,6 +1335,14 @@ int main(int argc, char* argv[])
     run_test("stderr limit is independent of stdout limit", test_stderr_limit_is_independent_of_stdout_limit);
     run_test("signal result contains signal number", test_signal_result_contains_signal_number);
     run_test("passes only allowlisted environment variables", test_passes_only_allowlisted_environment_variables);
+    run_test("ExecTool runs allowlisted executable", test_exec_tool_runs_allowlisted_executable);
+    run_test("ExecTool passes arguments without shell", test_exec_tool_passes_arguments_without_shell_interpretation);
+    run_test("ExecTool returns nonzero exit code as success", test_exec_tool_returns_nonzero_exit_code_as_success);
+    run_test("ExecTool timeout maps to Timeout", test_exec_tool_timeout_maps_to_timeout_error);
+    run_test("ExecTool stdout limit truncates process output", test_exec_tool_stdout_limit_truncates_process_output);
+    run_test("ExecTool stderr limit truncates process output", test_exec_tool_stderr_limit_truncates_process_output);
+    run_test("ExecTool rejects executable outside allowlist", test_exec_tool_rejects_executable_outside_allowlist);
+    run_test("ExecTool invalid UTF-8 output fails", test_exec_tool_invalid_utf8_output_fails_without_streams);
 
     std::cout << "\n========== TEST SUMMARY ==========\n";
     std::cout << "Total tests: " << total_tests << '\n';

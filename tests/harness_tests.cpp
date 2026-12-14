@@ -137,7 +137,17 @@ public:
     // Test-only seam: invoked at the start of every chat() call.
     std::function<void()> chat_hook;
 
-    ogk::llm::ChatResponse chat(const ogk::llm::ChatRequest&) override {
+    // Tool names offered to the LLM on each chat() call, in call order.
+    // Lets tests assert which tools ToolPolicy exposes via HarnessRunner.
+    std::vector<std::vector<std::string>> seen_tool_names;
+
+    ogk::llm::ChatResponse chat(const ogk::llm::ChatRequest& request) override {
+        std::vector<std::string> offered;
+        offered.reserve(request.tools.size());
+        for (const auto& tool : request.tools) {
+            offered.push_back(tool.name);
+        }
+        seen_tool_names.push_back(std::move(offered));
         if (chat_hook) {
             chat_hook();
         }
@@ -204,6 +214,46 @@ HarnessConfig make_config(const std::filesystem::path& root) {
     config.workspace_root = root;
     config.skills_directory = root / "no-skills";
     return config;
+}
+
+bool first_request_offers_tool(const FakeLLMClient& llm, const std::string& name) {
+    if (llm.seen_tool_names.empty()) {
+        return false;
+    }
+    for (const auto& offered : llm.seen_tool_names.front()) {
+        if (offered == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// An existing canonical path, usable as a would-be executable argument.
+// Reaching the Environment allowlist check requires the path to exist and
+// be canonical, otherwise the failure would be NotFound instead.
+std::filesystem::path existing_canonical_path() {
+    return std::filesystem::canonical(std::filesystem::temp_directory_path());
+}
+
+// Harmless executable for the both-gates-allow case. On Linux this is the
+// real /usr/bin/true (no arguments, no output, exit 0). Elsewhere the
+// NativeEnvironment backend is unavailable by design, so any existing
+// canonical path only needs to pass allowlist construction.
+std::filesystem::path harmless_allowlisted_executable() {
+#if defined(__linux__)
+    return std::filesystem::canonical("/usr/bin/true");
+#else
+    return existing_canonical_path();
+#endif
+}
+
+json first_tool_result_json(const Trajectory& trajectory) {
+    check(!trajectory.steps.empty() && !trajectory.steps[0].tool_results.empty(),
+          "a tool result must be recorded");
+    const auto& record = trajectory.steps[0].tool_results[0];
+    check(record.serialized_result.has_value(),
+          "serialized tool result must be recorded");
+    return json::parse(*record.serialized_result);
 }
 
 void expect_task_load_error(const json& value, TaskLoadError::Kind kind) {
@@ -903,6 +953,121 @@ int main() {
               "denied tool must be Blocked");
         check(trajectory.evaluation->status == EvaluationStatus::Fail,
               "blocked write must fail functional evaluation");
+    }, passed, failed);
+
+    run_test("HarnessRunner default config does not offer or run exec", []() {
+        TempDir temp;
+        FakeLLMClient llm;
+        // The fake LLM ignores the offered definitions and emits the call
+        // anyway, so this also covers direct execution under the default
+        // ToolPolicy (which must deny "exec").
+        llm.enqueue_response(make_tool_call("exec",
+            {{"executable", existing_canonical_path().string()},
+             {"arguments", json::array()}}));
+        llm.enqueue_response(make_direct("done"));
+        // make_config leaves tool_allowlist empty (default list without
+        // "exec") and executable_allowlist empty.
+        HarnessRunner runner(llm, make_config(temp.path / "ws"));
+
+        auto trajectory = runner.run_task(make_task(
+            "exec_default", EvalType::Keyword, "done"));
+        check(!llm.seen_tool_names.empty(), "LLM must have been called");
+        check(first_request_offers_tool(llm, "calculator"),
+              "default tools must be offered (capture sanity check)");
+        check(!first_request_offers_tool(llm, "exec"),
+              "default config must not offer exec to the LLM");
+        check(trajectory.steps[0].tool_results[0].status == ToolResultStatus::Blocked,
+              "policy-denied exec must be Blocked");
+        const json result = first_tool_result_json(trajectory);
+        check(result["success"] == false &&
+                  result["error"]["code"] == "PERMISSION_DENIED",
+              "default config must deny exec with PERMISSION_DENIED");
+        check(result["error"]["message"] == "Tool execution is not permitted",
+              "denial must come from ToolPolicy in the registry");
+    }, passed, failed);
+
+    run_test("HarnessRunner exec allowed by policy but not by executable allowlist is denied", []() {
+        TempDir temp;
+        FakeLLMClient llm;
+        llm.enqueue_response(make_tool_call("exec",
+            {{"executable", existing_canonical_path().string()},
+             {"arguments", json::array()}}));
+        llm.enqueue_response(make_direct("done"));
+        HarnessConfig config = make_config(temp.path / "ws");
+        config.tool_allowlist = {"exec"};
+        // executable_allowlist intentionally left empty: the Environment
+        // layer must still refuse to launch anything.
+        HarnessRunner runner(llm, config);
+
+        auto trajectory = runner.run_task(make_task(
+            "exec_no_allowlist", EvalType::Keyword, "done"));
+        check(first_request_offers_tool(llm, "exec"),
+              "policy-allowed exec must be offered to the LLM");
+        const json result = first_tool_result_json(trajectory);
+        check(result["success"] == false, "exec must not succeed");
+#if defined(__linux__)
+        // The Linux allowlist check runs before fork, so no process is
+        // launched; the denial surfaces as PERMISSION_DENIED.
+        check(trajectory.steps[0].tool_results[0].status == ToolResultStatus::Blocked,
+              "allowlist-denied exec must be Blocked");
+        check(result["error"]["code"] == "PERMISSION_DENIED",
+              "empty executable allowlist must deny with PERMISSION_DENIED");
+        check(result["error"]["message"] == "Process execution is not permitted",
+              "denial must come from the Environment allowlist via ExecTool");
+#else
+        // Non-Linux NativeEnvironment reports ResourceUnavailable before
+        // any process launch.
+        check(trajectory.steps[0].tool_results[0].status == ToolResultStatus::Failed,
+              "unavailable backend must be Failed");
+        check(result["error"]["code"] == "RESOURCE_UNAVAILABLE",
+              "non-Linux backend must report RESOURCE_UNAVAILABLE");
+        check(result["error"]["message"] ==
+                  "Process execution is unavailable on this platform",
+              "denial must come from the unavailable backend via ExecTool");
+#endif
+    }, passed, failed);
+
+    run_test("HarnessRunner exec passes both gates when fully configured", []() {
+        TempDir temp;
+        FakeLLMClient llm;
+        const std::filesystem::path executable = harmless_allowlisted_executable();
+        llm.enqueue_response(make_tool_call("exec",
+            {{"executable", executable.string()},
+             {"arguments", json::array()}}));
+        llm.enqueue_response(make_direct("done"));
+        HarnessConfig config = make_config(temp.path / "ws");
+        config.tool_allowlist = {"exec"};
+        config.executable_allowlist = {executable};
+        HarnessRunner runner(llm, config);
+
+        auto trajectory = runner.run_task(make_task(
+            "exec_allowed", EvalType::Keyword, "done"));
+        check(first_request_offers_tool(llm, "exec"),
+              "fully configured exec must be offered to the LLM");
+        const json result = first_tool_result_json(trajectory);
+#if defined(__linux__)
+        // /usr/bin/true with no arguments: a real harmless process
+        // through the real NativeEnvironment (HarnessRunner has no
+        // FakeEnvironment seam), succeeding with exit code 0.
+        check(trajectory.steps[0].tool_results[0].status == ToolResultStatus::Executed,
+              "fully configured exec must execute");
+        check(result["success"] == true, "exec result must succeed");
+        check(result["data"]["exit_code"] == 0, "true must exit 0");
+        check(result["data"]["stdout"] == "", "true writes no stdout");
+        check(result["data"]["stderr"] == "", "true writes no stderr");
+        check(result["data"]["truncated"] == false &&
+                  result["data"]["response_truncated"] == false,
+              "empty output must not be truncated");
+#else
+        // Passing both gates reaches the Environment layer, which is
+        // unavailable by design off Linux: RESOURCE_UNAVAILABLE proves
+        // the request got past ToolPolicy and the allowlist wiring.
+        check(trajectory.steps[0].tool_results[0].status == ToolResultStatus::Failed,
+              "unavailable backend must be Failed");
+        check(result["success"] == false &&
+                  result["error"]["code"] == "RESOURCE_UNAVAILABLE",
+              "request must reach the unavailable backend");
+#endif
     }, passed, failed);
 
     run_test("HarnessRunner respects per-task max_steps", []() {

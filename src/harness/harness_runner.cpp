@@ -9,6 +9,7 @@
 #include <ogk/skills/skill_loader.hpp>
 #include <ogk/skills/skill_selector.hpp>
 #include <ogk/tools/calculator_tool.hpp>
+#include <ogk/tools/exec_tool.hpp>
 #include <ogk/tools/loop_detector.hpp>
 #include <ogk/tools/memory_tool.hpp>
 #include <ogk/tools/read_file_tool.hpp>
@@ -148,7 +149,11 @@ Trajectory HarnessRunner::run_task(const TaskDefinition& task) {
     std::vector<long long> llm_latencies_ms;
 
     try {
-        ogk::env::NativeEnvironment environment(workspace, {}, {});
+        ogk::env::NativeEnvironment environment(
+            workspace,
+            config_.executable_allowlist,
+            config_.environment_variable_allowlist
+        );
         ogk::infrastructure::SQLiteMemoryStore memory_store(workspace / "memory.db");
 
         ogk::tools::ToolPolicy tool_policy;
@@ -163,6 +168,11 @@ Trajectory HarnessRunner::run_task(const TaskDefinition& task) {
         tool_registry.register_tool(std::make_unique<ogk::tools::CalculatorTool>());
         tool_registry.register_tool(std::make_unique<ogk::tools::WriteFileTool>(environment));
         tool_registry.register_tool(std::make_unique<ogk::tools::ReadFileTool>(environment));
+        // Registered like every other tool; whether "exec" is usable is
+        // decided by ToolPolicy above (not in the default allowlist) and
+        // by the Environment executable allowlist (empty by default).
+        tool_registry.register_tool(
+            std::make_unique<ogk::tools::ExecTool>(environment, config_.exec_config));
         tool_registry.register_tool(std::make_unique<ogk::tools::MemorySaveTool>(memory_store));
         tool_registry.register_tool(std::make_unique<ogk::tools::MemorySearchTool>(memory_store));
 

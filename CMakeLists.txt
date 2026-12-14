@@ -63,6 +63,7 @@ add_library(ogk_agent
     src/tools/tool_error.cpp
     src/tools/calculator_tool.cpp
     src/tools/clarify_tool.cpp
+    src/tools/exec_tool.cpp
     src/tools/read_file_tool.cpp
     src/tools/memory_tool.cpp
     src/tools/json_schema_validator.cpp
@@ -199,6 +200,21 @@ if(BUILD_TESTING)
     add_test(
         NAME ogk_loop_detector_tests
         COMMAND ogk_loop_detector_tests
+    )
+
+    # ExecTool Tests (FakeEnvironment; runs on every platform)
+    add_executable(ogk_exec_tool_tests
+        tests/exec_tool_tests.cpp
+    )
+
+    target_link_libraries(ogk_exec_tool_tests
+        PRIVATE
+            ogk_agent
+    )
+
+    add_test(
+        NAME ogk_exec_tool_tests
+        COMMAND ogk_exec_tool_tests
     )
 
     # Harness Tests (Phase 5 + WP6.2)

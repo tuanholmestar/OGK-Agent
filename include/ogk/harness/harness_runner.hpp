@@ -4,6 +4,7 @@
 #include <ogk/harness/task_definition.hpp>
 #include <ogk/harness/trajectory.hpp>
 #include <ogk/llm/llm_client.hpp>
+#include <ogk/tools/exec_tool.hpp>
 
 #include <filesystem>
 #include <optional>
@@ -22,6 +23,15 @@ struct HarnessConfig {
     // <workspace_root>/<run_id>/<task_id>/. Empty means auto-generated
     // (fresh per run_task call, or one fresh id per BatchRunner run).
     std::string run_id;
+    // Trusted configuration for the exec tool. Both lists default to
+    // empty, which disables process execution at the Environment layer
+    // (no executable is allowlisted and no environment variable is passed
+    // to a child process). "exec" must additionally be permitted by
+    // tool_allowlist; ToolPolicy and the executable allowlist are
+    // separate controls and both must allow execution.
+    std::vector<std::filesystem::path> executable_allowlist;
+    std::vector<std::string> environment_variable_allowlist;
+    ogk::tools::ExecToolConfig exec_config{};
 };
 
 [[nodiscard]] std::string generate_run_id();
