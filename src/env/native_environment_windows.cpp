@@ -173,7 +173,7 @@ ProcessResult NativeEnvironment::run_process_windows(
         cmdBuf.data(),
         nullptr, nullptr, TRUE,
         CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
-        envBlock.empty() ? nullptr : envBlock.data(),
+        envBlock.data(),
         cwd.c_str(), &si.StartupInfo, &pi);
     if (!ok) {
         DeleteProcThreadAttributeList(attrList);
@@ -184,7 +184,7 @@ ProcessResult NativeEnvironment::run_process_windows(
     hProcess.h = pi.hProcess;
 
     if (!AssignProcessToJobObject(job.h, hProcess.h)) {
-        TerminateProcess(hProcess.h, 1);
+        TerminateJobObject(job.h, 1);
         DeleteProcThreadAttributeList(attrList);
         throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "job assign");
     }
@@ -223,7 +223,9 @@ ProcessResult NativeEnvironment::run_process_windows(
                     target.append(buf, read);
                 }
             }
-            if (target.size() >= limit) {
+            DWORD avail2 = 0;
+            PeekNamedPipe(h, nullptr, 0, nullptr, &avail2, nullptr);
+            if (avail2 > 0 && target.size() >= limit) {
                 outputLimitHit = true;
             }
         }
@@ -252,7 +254,7 @@ ProcessResult NativeEnvironment::run_process_windows(
     }
 
     if (timedOut || outputLimitHit) {
-        TerminateProcess(hProcess.h, 1);
+        TerminateJobObject(job.h, 1);
         WaitForSingleObject(hProcess.h, 5000);
     }
 
