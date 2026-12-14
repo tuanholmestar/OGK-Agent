@@ -223,8 +223,8 @@ ProcessResult NativeEnvironment::run_process_windows(
                     target.append(buf, read);
                 }
             }
-            if (target.size() >= limit && avail > (DWORD)(target.size() - (target.size() - (limit))) ) {
-                // mark hit if more data remains
+            if (target.size() >= limit) {
+                outputLimitHit = true;
             }
         }
     };
