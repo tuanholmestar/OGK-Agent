@@ -112,11 +112,12 @@ ProcessResult NativeEnvironment::run_process_windows(
             envBlock += to_wide(name);
             envBlock += L"=";
             envBlock += to_wide(std::string(val));
-            envBlock += L"\0";
+            envBlock.push_back(L'\0');
             free(val);
         }
     }
-    envBlock += L"\0";
+    envBlock.push_back(L'\0');
+    envBlock.push_back(L'\0');
 
     // pipes
     SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
@@ -287,3 +288,4 @@ ProcessResult NativeEnvironment::run_process_windows(
 }
 
 } // namespace ogk::env
+
