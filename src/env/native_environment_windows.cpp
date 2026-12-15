@@ -102,13 +102,20 @@ ProcessResult NativeEnvironment::run_process_windows(
     }
 
     // build env block (allowlisted variables only; no parent inheritance)
+    // Format: NAME1=VAL1\0NAME2=VAL2\0\0
     std::wstring envBlock;
     for (auto& name : environment_variable_allowlist) {
         if (name.empty()) continue;
         if (name.find('=') != std::string::npos) continue;
         std::wstring wname = to_wide(name);
         DWORD needed = GetEnvironmentVariableW(wname.c_str(), nullptr, 0);
-        if (needed == 0) continue; // variable not set
+        if (needed == 0) {
+            DWORD err = GetLastError();
+            if (err != ERROR_ENVVAR_NOT_FOUND) {
+                // Unexpected error querying the variable; skip it.
+            }
+            continue; // variable not set
+        }
         std::wstring wval(needed, L'\0');
         DWORD got = GetEnvironmentVariableW(wname.c_str(), wval.data(), needed);
         if (got == 0) continue;
@@ -116,9 +123,10 @@ ProcessResult NativeEnvironment::run_process_windows(
         envBlock += wname;
         envBlock.push_back(L'=');
         envBlock += wval;
-    envBlock.push_back(L'\0');
-    envBlock.push_back(L'\0');
+        envBlock.push_back(L'\0');
     }
+    // Block terminator: one additional NUL after the last entry.
+    // Empty allowlist yields a single NUL (empty environment block).
     envBlock.push_back(L'\0');
 
     // pipes
@@ -218,19 +226,32 @@ ProcessResult NativeEnvironment::run_process_windows(
     auto readPipe = [&](HANDLE h, std::string& target, std::size_t limit) {
         char buf[4096];
         DWORD avail = 0;
-        if (PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
-            DWORD toRead = (DWORD)std::min<std::size_t>(sizeof(buf), avail);
-            if (target.size() >= limit) { toRead = 0; }
-            else if (target.size() + toRead > limit) toRead = (DWORD)(limit - target.size());
-            if (toRead > 0) {
-                DWORD read = 0;
-                if (ReadFile(h, buf, toRead, &read, nullptr) && read > 0) {
-                    target.append(buf, read);
-                }
-            }
+        if (!PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr)) {
+            // Pipe may be closing; treat as no data available.
+            return;
+        }
+        if (avail == 0) return;
+        DWORD toRead = (DWORD)std::min<std::size_t>(sizeof(buf), avail);
+        if (target.size() >= limit) { toRead = 0; }
+        else if (target.size() + toRead > limit) toRead = (DWORD)(limit - target.size());
+        if (toRead == 0) {
+            // Limit reached; check if more data remains.
             DWORD avail2 = 0;
-            PeekNamedPipe(h, nullptr, 0, nullptr, &avail2, nullptr);
-            if (avail2 > 0 && target.size() >= limit) {
+            if (PeekNamedPipe(h, nullptr, 0, nullptr, &avail2, nullptr) && avail2 > 0) {
+                outputLimitHit = true;
+            }
+            return;
+        }
+        DWORD read = 0;
+        if (!ReadFile(h, buf, toRead, &read, nullptr) || read == 0) {
+            // Read error or EOF; stop reading from this pipe.
+            return;
+        }
+        target.append(buf, read);
+        // Check if more data remains beyond the limit.
+        if (target.size() >= limit) {
+            DWORD avail2 = 0;
+            if (PeekNamedPipe(h, nullptr, 0, nullptr, &avail2, nullptr) && avail2 > 0) {
                 outputLimitHit = true;
             }
         }
@@ -239,6 +260,10 @@ ProcessResult NativeEnvironment::run_process_windows(
     DWORD start = GetTickCount();
     while (true) {
         DWORD waited = WaitForSingleObject(hProcess.h, 25);
+        if (waited == WAIT_FAILED) {
+            // Wait failed; treat as process termination to avoid infinite loop.
+            break;
+        }
         readPipe(hStdoutR.h, stdoutBuf, stdoutLimit);
         readPipe(hStderrR.h, stderrBuf, stderrLimit);
 
@@ -260,8 +285,15 @@ ProcessResult NativeEnvironment::run_process_windows(
 
     // Ensure the whole process tree is gone so no descendant can keep pipe
     // write handles open and block the drain below.
-    TerminateJobObject(job.h, 1);
-    WaitForSingleObject(hProcess.h, 5000);
+    if (!TerminateJobObject(job.h, 1)) {
+        // Job object termination failed; attempt direct process termination.
+        TerminateProcess(hProcess.h, 1);
+    }
+    DWORD termWait = WaitForSingleObject(hProcess.h, 5000);
+    if (termWait == WAIT_FAILED || termWait == WAIT_TIMEOUT) {
+        // Process did not terminate within the bounded wait; continue cleanup
+        // anyway to avoid hanging indefinitely.
+    }
 
     // drain remaining
     for (int i = 0; i < 2; ++i) {
@@ -271,7 +303,14 @@ ProcessResult NativeEnvironment::run_process_windows(
         char buf[4096];
         DWORD read = 0;
         while (target.size() < limit) {
-            if (!ReadFile(h, buf, sizeof(buf), &read, nullptr) || read == 0) break;
+            if (!ReadFile(h, buf, sizeof(buf), &read, nullptr)) {
+                // Read error; stop draining this pipe.
+                break;
+            }
+            if (read == 0) {
+                // EOF; pipe fully drained.
+                break;
+            }
             std::size_t space = limit - target.size();
             std::size_t toCopy = std::min<std::size_t>(read, space);
             target.append(buf, toCopy);

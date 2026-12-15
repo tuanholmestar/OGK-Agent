@@ -48,6 +48,12 @@ find_package(CURL REQUIRED)
 # SQLite dependency
 find_package(SQLite3 REQUIRED)
 
+# vcpkg's sqlite3 port provides SQLite3::SQLite3; the code references
+# SQLite::SQLite3. Create a compatibility alias on Windows where needed.
+if(WIN32 AND TARGET SQLite3::SQLite3 AND NOT TARGET SQLite::SQLite3)
+    add_library(SQLite::SQLite3 ALIAS SQLite3::SQLite3)
+endif()
+
 # Main library
 add_library(ogk_agent
     src/env/native_environment.cpp
