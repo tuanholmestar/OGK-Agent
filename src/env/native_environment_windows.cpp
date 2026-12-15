@@ -117,8 +117,9 @@ ProcessResult NativeEnvironment::run_process_windows(
             continue; // variable not set
         }
         std::wstring wval(needed, L'\0');
+        SetLastError(ERROR_SUCCESS);
         DWORD got = GetEnvironmentVariableW(wname.c_str(), wval.data(), needed);
-        if (got == 0) continue;
+        if (got == 0 && GetLastError() != ERROR_SUCCESS) continue;
         wval.resize(got);
         envBlock += wname;
         envBlock.push_back(L'=');
@@ -182,7 +183,7 @@ ProcessResult NativeEnvironment::run_process_windows(
         exeWide.c_str(),
         cmdBuf.data(),
         nullptr, nullptr, TRUE,
-        CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
+        CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
         envBlock.data(),
         cwd.c_str(), &si.StartupInfo, &pi);
     if (!ok) {

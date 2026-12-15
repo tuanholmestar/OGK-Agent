@@ -439,11 +439,21 @@ void test_proc_env_empty() {
 }
 
 void test_proc_env_empty_value() {
+    // On Windows, SetEnvironmentVariableW(name, L"") removes the variable
+    // rather than setting it to an empty value. Handle both behaviors.
     SetEnvironmentVariableW(L"OGK_TEST_EMPTY_VAR", L"");
+    DWORD needed = GetEnvironmentVariableW(L"OGK_TEST_EMPTY_VAR", nullptr, 0);
     proc::Fixture f({"OGK_TEST_EMPTY_VAR"});
-    auto r = f.run({"env", "OGK_TEST_EMPTY_VAR"});
-    // variable exists but has empty value => value is empty string
-    check(proc::bytes_to_string(r.stdout_bytes) == "\n", "empty env var value");
+    if (needed == 1) {
+        // Variable exists with empty value: child should receive NAME=
+        auto r = f.run({"env", "OGK_TEST_EMPTY_VAR"});
+        check(proc::bytes_to_string(r.stdout_bytes) == "\n", "empty env var value");
+    } else {
+        // Variable was removed by SetEnvironmentVariableW(L""): child should
+        // see it as absent (environment allowlist correctly excludes it).
+        auto r = f.run({"env", "OGK_TEST_EMPTY_VAR"});
+        check(proc::bytes_to_string(r.stdout_bytes).find("<unset>") != std::string::npos, "absent env var");
+    }
     SetEnvironmentVariableW(L"OGK_TEST_EMPTY_VAR", nullptr);
 }
 
