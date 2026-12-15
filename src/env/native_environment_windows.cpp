@@ -109,6 +109,25 @@ ProcessResult NativeEnvironment::run_process_windows(
         throw EnvironmentError(EnvironmentErrorKind::NotFound, "Executable not found");
     }
 
+    // Timeout and output-limit validation must happen before any process
+    // creation so an invalid request never starts the helper.
+    std::chrono::milliseconds timeout = request.timeout;
+    if (timeout.count() == 0) {
+        timeout = kDefaultTimeout;
+    }
+    if (timeout.count() < 0 || timeout > kMaxTimeout) {
+        throw EnvironmentError(EnvironmentErrorKind::InvalidArgument,
+            "Process timeout must be greater than zero and at most 60 seconds");
+    }
+    if (request.stdout_limit_bytes > kMaxOutputBytes ||
+        request.stderr_limit_bytes > kMaxOutputBytes) {
+        throw EnvironmentError(EnvironmentErrorKind::InvalidArgument,
+            "Process output limits cannot exceed 1 MiB per stream");
+    }
+    auto timeoutMs = timeout;
+    std::size_t stdoutLimit = request.stdout_limit_bytes;
+    std::size_t stderrLimit = request.stderr_limit_bytes;
+
     std::wstring exeWide = to_wide(request.executable);
     // build command line
     std::wstring cmd = quote_arg(exeWide);
@@ -234,23 +253,6 @@ ProcessResult NativeEnvironment::run_process_windows(
         throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "resume failed");
     }
 
-    std::chrono::milliseconds timeout = request.timeout;
-    if (timeout.count() == 0) {
-        timeout = kDefaultTimeout;
-    }
-    if (timeout.count() < 0 || timeout > kMaxTimeout) {
-        throw EnvironmentError(EnvironmentErrorKind::InvalidArgument,
-            "Process timeout must be greater than zero and at most 60 seconds");
-    }
-    auto timeoutMs = timeout;
-    if (request.stdout_limit_bytes > kMaxOutputBytes ||
-        request.stderr_limit_bytes > kMaxOutputBytes) {
-        throw EnvironmentError(EnvironmentErrorKind::InvalidArgument,
-            "Process output limits cannot exceed 1 MiB per stream");
-    }
-    std::size_t stdoutLimit = request.stdout_limit_bytes;
-    std::size_t stderrLimit = request.stderr_limit_bytes;
-
     std::string stdoutBuf, stderrBuf;
     bool outputLimitHit = false;
     bool timedOut = false;
@@ -322,16 +324,19 @@ ProcessResult NativeEnvironment::run_process_windows(
 
     // Ensure the whole process tree is gone so no descendant can keep pipe
     // write handles open and block the drain below.
-    if (!TerminateJobObject(job.h, 1)) {
-        // Job object termination failed; attempt direct process termination.
-        // Do not silently assume the tree is cleaned up.
-        TerminateProcess(hProcess.h, 1);
-    }
-    DWORD termWait = WaitForSingleObject(hProcess.h, 5000);
-    if (termWait == WAIT_FAILED || termWait == WAIT_TIMEOUT) {
-        // Process did not terminate within the bounded wait. Continue cleanup
-        // anyway to avoid hanging indefinitely, but the tree may not be fully
-        // gone. Pipe draining below is non-blocking to avoid deadlock.
+    // Only terminate the job when we forced the process to stop; a naturally
+    // exited process needs no termination. The HandleGuard destructor closes
+    // the job handle (KILL_ON_JOB_CLOSE kills any remaining descendants).
+    if (timedOut || outputLimitHit) {
+        if (!TerminateJobObject(job.h, 1)) {
+            // Job object termination failed; attempt direct process termination.
+            TerminateProcess(hProcess.h, 1);
+        }
+        DWORD termWait = WaitForSingleObject(hProcess.h, 5000);
+        if (termWait == WAIT_FAILED || termWait == WAIT_TIMEOUT) {
+            // Process did not terminate within the bounded wait. Continue
+            // cleanup anyway to avoid hanging indefinitely.
+        }
     }
 
     // drain remaining - non-blocking via PeekNamedPipe to avoid deadlock

@@ -619,6 +619,43 @@ void test_proc_repeated_cleanup()
     }
 }
 
+void test_proc_invalid_timeout_output_limit_no_process()
+{
+    proc::Fixture f;
+    auto marker = f.ws / "marker.txt";
+
+    // Negative timeout must reject without starting the process.
+    check_environment_error(
+        [&] {
+            (void)f.run({"marker", marker.string()}, std::chrono::milliseconds(-1));
+        },
+        ogk::env::EnvironmentErrorKind::InvalidArgument,
+        "negative timeout rejected without starting process"
+    );
+    check(!std::filesystem::exists(marker), "process not started for negative timeout");
+
+    // Timeout above 60 seconds must reject without starting the process.
+    check_environment_error(
+        [&] {
+            (void)f.run({"marker", marker.string()}, std::chrono::seconds(61));
+        },
+        ogk::env::EnvironmentErrorKind::InvalidArgument,
+        "timeout above 60s rejected without starting process"
+    );
+    check(!std::filesystem::exists(marker), "process not started for oversized timeout");
+
+    // Output limit above 1 MiB must reject without starting the process.
+    check_environment_error(
+        [&] {
+            (void)f.run({"marker", marker.string()}, std::chrono::seconds(5),
+                        1024U * 1024U + 1, 1024);
+        },
+        ogk::env::EnvironmentErrorKind::InvalidArgument,
+        "output limit above 1 MiB rejected without starting process"
+    );
+    check(!std::filesystem::exists(marker), "process not started for oversized output limit");
+}
+
 int main()
 {
     run_test("regular file operations", test_regular_file_operations);
@@ -659,6 +696,7 @@ int main()
     run_test("proc embedded NUL argument", test_proc_embedded_nul_argument);
     run_test("proc both streams over limit", test_proc_both_streams_over_limit);
     run_test("proc repeated cleanup", test_proc_repeated_cleanup);
+    run_test("proc invalid timeout/output limit no process", test_proc_invalid_timeout_output_limit_no_process);
 
     std::cout << "\n========== WINDOWS TEST SUMMARY ==========\n";
     std::cout << "Passed:  " << passed_tests << '\n';

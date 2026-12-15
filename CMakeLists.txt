@@ -379,7 +379,7 @@ if(BUILD_TESTING)
             tests/windows_helper.cpp
         )
         if(MINGW)
-            target_link_options(ogk_windows_helper PRIVATE -municode)
+            target_link_options(ogk_windows_helper PRIVATE -municode -static-libgcc -static-libstdc++)
         endif()
         add_dependencies(ogk_native_environment_windows_tests ogk_windows_helper)
         add_dependencies(ogk_exec_tool_tests ogk_windows_helper)

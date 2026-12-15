@@ -122,5 +122,12 @@ int wmain(int argc, wchar_t** argv) {
         CloseHandle(pi.hProcess);
         return 0; // root exits, child keeps running
     }
+    if (mode == L"marker" && argc >= 3) {
+        // Creates a marker file so tests can verify the process was started.
+        FILE* f = nullptr;
+        _wfopen_s(&f, argv[2], L"w");
+        if (f) { fprintf(f, "marker"); fclose(f); }
+        return 0;
+    }
     return 2;
 }
