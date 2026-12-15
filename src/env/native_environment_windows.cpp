@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -225,7 +226,10 @@ ProcessResult NativeEnvironment::run_process_windows(
         envBlock.data(),
         cwd.c_str(), &si.StartupInfo, &pi);
     if (!ok) {
+        DWORD create_err = GetLastError();
         DeleteProcThreadAttributeList(attrList);
+        fprintf(stderr, "[OGK-DIAG] CreateProcessW failed, err=%lu, exe=%s\n",
+                create_err, from_wide(exeWide).c_str());
         throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "CreateProcess failed");
     }
     HandleGuard hThread, hProcess;
@@ -366,6 +370,8 @@ ProcessResult NativeEnvironment::run_process_windows(
         result.truncated = outputLimitHit;
         result.stdout_bytes = to_bytes(stdoutBuf);
         result.stderr_bytes = to_bytes(stderrBuf);
+        fprintf(stderr, "[OGK-DIAG] TimedOut, stdout=%zu, stderr=%zu\n",
+                stdoutBuf.size(), stderrBuf.size());
         return result;
     }
     if (outputLimitHit) {
@@ -373,6 +379,8 @@ ProcessResult NativeEnvironment::run_process_windows(
         result.truncated = true;
         result.stdout_bytes = to_bytes(stdoutBuf);
         result.stderr_bytes = to_bytes(stderrBuf);
+        fprintf(stderr, "[OGK-DIAG] OutputLimit, stdout=%zu, stderr=%zu\n",
+                stdoutBuf.size(), stderrBuf.size());
         return result;
     }
 
@@ -388,6 +396,8 @@ ProcessResult NativeEnvironment::run_process_windows(
     result.exit_code = (int)exitCode;
     result.stdout_bytes = to_bytes(stdoutBuf);
     result.stderr_bytes = to_bytes(stderrBuf);
+    fprintf(stderr, "[OGK-DIAG] Exited, code=%d, stdout=%zu, stderr=%zu\n",
+            (int)exitCode, stdoutBuf.size(), stderrBuf.size());
     return result;
 }
 

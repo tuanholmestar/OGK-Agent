@@ -37,10 +37,15 @@ static std::wstring get_env_w(const wchar_t* name) {
 int wmain(int argc, wchar_t** argv) {
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
     HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
-    if (argc < 2) return 2;
+    if (argc < 2) {
+        fprintf(stderr, "[OGK-DIAG] helper: argc=%d < 2, returning 2\n", argc);
+        return 2;
+    }
     std::wstring mode = argv[1];
+    fprintf(stderr, "[OGK-DIAG] helper: mode=%ls, argc=%d\n", mode.c_str(), argc);
     if (mode == L"echo-args") {
         for (int i = 2; i < argc; ++i) { write_utf8(out, to_utf8(argv[i]) + "\n"); }
+        fprintf(stderr, "[OGK-DIAG] helper: echo-args complete, argc=%d\n", argc);
         return 0;
     }
     if (mode == L"write-stdout" && argc >= 3) {
@@ -127,7 +132,9 @@ int wmain(int argc, wchar_t** argv) {
         FILE* f = nullptr;
         _wfopen_s(&f, argv[2], L"w");
         if (f) { fprintf(f, "marker"); fclose(f); }
+        fprintf(stderr, "[OGK-DIAG] helper: marker mode, returning 0\n");
         return 0;
     }
+    fprintf(stderr, "[OGK-DIAG] helper: unknown mode=%ls, returning 2\n", mode.c_str());
     return 2;
 }
