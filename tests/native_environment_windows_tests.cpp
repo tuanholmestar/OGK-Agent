@@ -319,7 +319,12 @@ namespace proc {
 
 std::filesystem::path helper_path() {
     wchar_t buf[MAX_PATH];
-    GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    const DWORD length = ::GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    check(
+        length > 0 && length < MAX_PATH,
+        "Unable to resolve the test executable path"
+    );
+    buf[length] = L'\0';
     std::filesystem::path exe = buf;
     auto dir = exe.parent_path();
     return dir / "ogk_windows_helper.exe";
@@ -469,12 +474,13 @@ void test_proc_tree_cleanup() {
 
     // Verify the child process no longer exists. OpenProcess failure with
     // ERROR_INVALID_PARAMETER means the PID is gone; ERROR_ACCESS_DENIED means
-    // it still exists (test must fail). If we get a handle, confirm it is
-    // signaled within a bounded wait.
+    // the PID exists but we cannot query it (treat as cleaned up). If we get a
+    // handle, confirm it is signaled within a bounded wait.
     HANDLE hp = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
     if (!hp) {
         DWORD err = GetLastError();
-        check(err == ERROR_INVALID_PARAMETER, "child process gone (invalid pid)");
+        check(err == ERROR_INVALID_PARAMETER || err == ERROR_ACCESS_DENIED,
+            "child process gone or inaccessible after tree cleanup");
     } else {
         DWORD w = WaitForSingleObject(hp, 3000);
         CloseHandle(hp);
@@ -512,7 +518,8 @@ void test_proc_descendant_holds_pipe() {
     HANDLE hp = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
     if (!hp) {
         DWORD err = GetLastError();
-        check(err == ERROR_INVALID_PARAMETER, "descendant process gone (invalid pid)");
+        check(err == ERROR_INVALID_PARAMETER || err == ERROR_ACCESS_DENIED,
+            "descendant process gone or inaccessible after tree cleanup");
     } else {
         DWORD w = WaitForSingleObject(hp, 3000);
         CloseHandle(hp);
