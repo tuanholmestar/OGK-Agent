@@ -133,6 +133,7 @@ ProcessResult NativeEnvironment::run_process_windows(
     // build command line
     std::wstring cmd = quote_arg(exeWide);
     for (auto& a : request.arguments) {
+        SetLastError(ERROR_SUCCESS);
         to_wide(a); // validate UTF-8
         cmd += L" ";
         cmd += quote_arg(to_wide(a));
@@ -145,6 +146,7 @@ ProcessResult NativeEnvironment::run_process_windows(
         if (name.empty()) continue;
         if (name.find('=') != std::string::npos) continue;
         std::wstring wname = to_wide(name);
+        SetLastError(ERROR_SUCCESS);
         DWORD needed = GetEnvironmentVariableW(wname.c_str(), nullptr, 0);
         if (needed == 0) {
             DWORD err = GetLastError();

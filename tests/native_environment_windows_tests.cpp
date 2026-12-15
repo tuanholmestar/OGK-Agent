@@ -318,10 +318,10 @@ void test_rejects_reparse_points_without_following_them()
 namespace proc {
 
 std::filesystem::path helper_path() {
-    wchar_t buf[MAX_PATH];
-    const DWORD length = ::GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    wchar_t buf[32768];
+    const DWORD length = ::GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(sizeof(buf) / sizeof(buf[0])));
     check(
-        length > 0 && length < MAX_PATH,
+        length > 0 && length < static_cast<DWORD>(sizeof(buf) / sizeof(buf[0])),
         "Unable to resolve the test executable path"
     );
     buf[length] = L'\0';

@@ -38,14 +38,11 @@ int wmain(int argc, wchar_t** argv) {
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
     HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
     if (argc < 2) {
-        fprintf(stderr, "[OGK-DIAG] helper: argc=%d < 2, returning 2\n", argc);
         return 2;
     }
     std::wstring mode = argv[1];
-    fprintf(stderr, "[OGK-DIAG] helper: mode=%ls, argc=%d\n", mode.c_str(), argc);
     if (mode == L"echo-args") {
         for (int i = 2; i < argc; ++i) { write_utf8(out, to_utf8(argv[i]) + "\n"); }
-        fprintf(stderr, "[OGK-DIAG] helper: echo-args complete, argc=%d\n", argc);
         return 0;
     }
     if (mode == L"write-stdout" && argc >= 3) {
@@ -53,7 +50,6 @@ int wmain(int argc, wchar_t** argv) {
         std::string chunk(4096, 'a');
         long left = n;
         while (left > 0) { long c = left > 4096 ? 4096 : left; write_utf8(out, chunk.substr(0, c)); left -= c; }
-        fprintf(stderr, "[OGK-DIAG] helper: write-stdout complete, n=%ld\n", n);
         return 0;
     }
     if (mode == L"write-stderr" && argc >= 3) {
@@ -61,7 +57,6 @@ int wmain(int argc, wchar_t** argv) {
         std::string chunk(4096, 'e');
         long left = n;
         while (left > 0) { long c = left > 4096 ? 4096 : left; write_utf8(err, chunk.substr(0, c)); left -= c; }
-        fprintf(stderr, "[OGK-DIAG] helper: write-stderr complete, n=%ld\n", n);
         return 0;
     }
     if (mode == L"write-both" && argc >= 3) {
@@ -69,18 +64,15 @@ int wmain(int argc, wchar_t** argv) {
         std::string co(1024, 'a'), ce(1024, 'e');
         long left = n;
         while (left > 0) { long c = left > 1024 ? 1024 : left; write_utf8(out, co.substr(0, c)); write_utf8(err, ce.substr(0, c)); left -= c; }
-        fprintf(stderr, "[OGK-DIAG] helper: write-both complete, n=%ld\n", n);
         return 0;
     }
     static const std::string kUnicodePayload = "ti\u1EBFng Vi\u1EC7t \U0001F525";
     if (mode == L"write-unicode-stdout") {
         write_utf8(out, kUnicodePayload);
-        fprintf(stderr, "[OGK-DIAG] helper: write-unicode-stdout complete\n");
         return 0;
     }
     if (mode == L"write-unicode-stderr") {
         write_utf8(err, kUnicodePayload);
-        fprintf(stderr, "[OGK-DIAG] helper: write-unicode-stderr complete\n");
         return 0;
     }
     if (mode == L"sleep-sec" && argc >= 3) {
@@ -137,9 +129,7 @@ int wmain(int argc, wchar_t** argv) {
         FILE* f = nullptr;
         _wfopen_s(&f, argv[2], L"w");
         if (f) { fprintf(f, "marker"); fclose(f); }
-        fprintf(stderr, "[OGK-DIAG] helper: marker mode, returning 0\n");
         return 0;
     }
-    fprintf(stderr, "[OGK-DIAG] helper: unknown mode=%ls, returning 2\n", mode.c_str());
     return 2;
 }
