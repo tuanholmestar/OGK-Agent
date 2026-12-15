@@ -613,7 +613,7 @@ void test_proc_repeated_cleanup()
         auto r = f.run({"echo-args", "cleanup", std::to_string(i)});
         check(r.exit_code.has_value() && *r.exit_code == 0, "repeated run exit 0");
         check(
-            proc::bytes_to_string(r.stdout_bytes) == "cleanup " + std::to_string(i) + "\n",
+            proc::bytes_to_string(r.stdout_bytes) == "cleanup\n" + std::to_string(i) + "\n",
             "repeated run output verbatim"
         );
     }
