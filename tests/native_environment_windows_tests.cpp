@@ -6,6 +6,7 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -330,13 +331,14 @@ std::string bytes_to_string(const std::vector<std::byte>& b) {
 
 struct Fixture {
     std::filesystem::path ws;
-    NativeEnvironment env;
+    std::optional<NativeEnvironment> env;
     std::filesystem::path helper;
     explicit Fixture(std::vector<std::string> env_allow = {})
         : ws(std::filesystem::temp_directory_path() / ("ogk_wintest_" + std::to_string(GetCurrentProcessId()))),
-          helper(helper_path()),
-          env(ws, {helper}, env_allow) {
+          helper(helper_path()) {
         std::filesystem::create_directories(ws);
+        std::vector<std::filesystem::path> exeAllow{helper};
+        env.emplace(ws, std::move(exeAllow), env_allow);
     }
     ~Fixture() { std::error_code ec; std::filesystem::remove_all(ws, ec); }
     Fixture(const Fixture&) = delete;
@@ -352,7 +354,7 @@ struct Fixture {
         req.timeout = timeout;
         req.stdout_limit_bytes = out_limit;
         req.stderr_limit_bytes = err_limit;
-        return env.run_process(req);
+        return env->run_process(req);
     }
 };
 
@@ -436,6 +438,15 @@ void test_proc_env_empty() {
     check(proc::bytes_to_string(r.stdout_bytes).find("<unset>") != std::string::npos, "empty env: PATH unset");
 }
 
+void test_proc_env_empty_value() {
+    SetEnvironmentVariableW(L"OGK_TEST_EMPTY_VAR", L"");
+    proc::Fixture f({"OGK_TEST_EMPTY_VAR"});
+    auto r = f.run({"env", "OGK_TEST_EMPTY_VAR"});
+    // variable exists but has empty value => value is empty string
+    check(proc::bytes_to_string(r.stdout_bytes) == "\n", "empty env var value");
+    SetEnvironmentVariableW(L"OGK_TEST_EMPTY_VAR", nullptr);
+}
+
 void test_proc_tree_cleanup() {
     proc::Fixture f;
     auto pidfile = f.ws / "child_pid.txt";
@@ -445,8 +456,16 @@ void test_proc_tree_cleanup() {
     std::string pidstr; std::getline(in, pidstr);
     check(!pidstr.empty(), "child pid recorded");
     unsigned long pid = std::stoul(pidstr);
+
+    // Verify the child process no longer exists. OpenProcess failure with
+    // ERROR_INVALID_PARAMETER means the PID is gone; ERROR_ACCESS_DENIED means
+    // it still exists (test must fail). If we get a handle, confirm it is
+    // signaled within a bounded wait.
     HANDLE hp = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
-    if (hp) {
+    if (!hp) {
+        DWORD err = GetLastError();
+        check(err == ERROR_INVALID_PARAMETER, "child process gone (invalid pid)");
+    } else {
         DWORD w = WaitForSingleObject(hp, 3000);
         CloseHandle(hp);
         check(w == WAIT_OBJECT_0, "child process terminated by tree cleanup");
@@ -481,6 +500,7 @@ int main()
     run_test("proc timeout", test_proc_timeout);
     run_test("proc env allowlist", test_proc_env_allowlist);
     run_test("proc env empty", test_proc_env_empty);
+    run_test("proc env empty value", test_proc_env_empty_value);
     run_test("proc tree cleanup", test_proc_tree_cleanup);
 
     std::cout << "\n========== WINDOWS TEST SUMMARY ==========\n";

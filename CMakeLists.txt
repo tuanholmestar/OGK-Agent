@@ -116,6 +116,7 @@ target_link_libraries(ogk_agent
 )
 
 if(WIN32)
+    target_compile_definitions(ogk_agent_options INTERFACE NOMINMAX)
     target_link_libraries(ogk_agent PRIVATE ntdll)
 endif()
 

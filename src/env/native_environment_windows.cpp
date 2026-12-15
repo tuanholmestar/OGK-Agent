@@ -116,7 +116,8 @@ ProcessResult NativeEnvironment::run_process_windows(
         envBlock += wname;
         envBlock.push_back(L'=');
         envBlock += wval;
-        envBlock.push_back(L'\0');
+    envBlock.push_back(L'\0');
+    envBlock.push_back(L'\0');
     }
     envBlock.push_back(L'\0');
 
@@ -257,10 +258,10 @@ ProcessResult NativeEnvironment::run_process_windows(
         if (elapsed >= (DWORD)timeoutMs.count()) { timedOut = true; break; }
     }
 
-    if (timedOut || outputLimitHit) {
-        TerminateJobObject(job.h, 1);
-        WaitForSingleObject(hProcess.h, 5000);
-    }
+    // Ensure the whole process tree is gone so no descendant can keep pipe
+    // write handles open and block the drain below.
+    TerminateJobObject(job.h, 1);
+    WaitForSingleObject(hProcess.h, 5000);
 
     // drain remaining
     for (int i = 0; i < 2; ++i) {
