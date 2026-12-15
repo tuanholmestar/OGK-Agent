@@ -96,5 +96,22 @@ int wmain(int argc, wchar_t** argv) {
         Sleep(60000);
         return 0;
     }
+    if (mode == L"spawn-and-exit" && argc >= 3) {
+        // Spawn a child that holds inherited pipe handles, write its PID,
+        // then exit immediately. The child keeps running with inherited
+        // stdout/stderr handles, simulating a descendant that outlives root.
+        wchar_t self[MAX_PATH];
+        GetModuleFileNameW(nullptr, self, MAX_PATH);
+        std::wstring cmd = std::wstring(L"\"") + self + L"\" hold";
+        STARTUPINFOW si{ sizeof(si) };
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessW(self, cmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) return 3;
+        FILE* f = nullptr;
+        _wfopen_s(&f, argv[2], L"w");
+        if (f) { fprintf(f, "%lu", pi.dwProcessId); fclose(f); }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return 0; // root exits, child keeps running
+    }
     return 2;
 }

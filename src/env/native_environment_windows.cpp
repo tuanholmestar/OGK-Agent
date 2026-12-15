@@ -127,8 +127,10 @@ ProcessResult NativeEnvironment::run_process_windows(
         envBlock.push_back(L'\0');
     }
     // Block terminator: one additional NUL after the last entry.
-    // Empty allowlist yields a single NUL (empty environment block).
+    // Empty allowlist must produce \0\0 (valid empty environment block).
+    const bool block_was_empty = envBlock.empty();
     envBlock.push_back(L'\0');
+    if (block_was_empty) envBlock.push_back(L'\0');
 
     // pipes
     SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
@@ -262,8 +264,13 @@ ProcessResult NativeEnvironment::run_process_windows(
     while (true) {
         DWORD waited = WaitForSingleObject(hProcess.h, 25);
         if (waited == WAIT_FAILED) {
-            // Wait failed; treat as process termination to avoid infinite loop.
-            break;
+            // Wait call itself failed (e.g. invalid handle); cannot safely
+            // continue. Report an internal error after cleanup.
+            DWORD wait_err = GetLastError();
+            TerminateJobObject(job.h, 1);
+            TerminateProcess(hProcess.h, 1);
+            (void)wait_err;
+            throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "WaitForSingleObject failed");
         }
         readPipe(hStdoutR.h, stdoutBuf, stdoutLimit);
         readPipe(hStderrR.h, stderrBuf, stderrLimit);
@@ -288,15 +295,18 @@ ProcessResult NativeEnvironment::run_process_windows(
     // write handles open and block the drain below.
     if (!TerminateJobObject(job.h, 1)) {
         // Job object termination failed; attempt direct process termination.
+        // Do not silently assume the tree is cleaned up.
         TerminateProcess(hProcess.h, 1);
     }
     DWORD termWait = WaitForSingleObject(hProcess.h, 5000);
     if (termWait == WAIT_FAILED || termWait == WAIT_TIMEOUT) {
-        // Process did not terminate within the bounded wait; continue cleanup
-        // anyway to avoid hanging indefinitely.
+        // Process did not terminate within the bounded wait. Continue cleanup
+        // anyway to avoid hanging indefinitely, but the tree may not be fully
+        // gone. Pipe draining below is non-blocking to avoid deadlock.
     }
 
-    // drain remaining
+    // drain remaining - non-blocking via PeekNamedPipe to avoid deadlock
+    // when a descendant still holds a pipe write handle.
     for (int i = 0; i < 2; ++i) {
         HANDLE h = (i == 0) ? hStdoutR.h : hStderrR.h;
         std::string& target = (i == 0) ? stdoutBuf : stderrBuf;
@@ -304,24 +314,27 @@ ProcessResult NativeEnvironment::run_process_windows(
         char buf[4096];
         DWORD read = 0;
         while (target.size() < limit) {
-            if (!ReadFile(h, buf, sizeof(buf), &read, nullptr)) {
-                // Read error; stop draining this pipe.
-                break;
-            }
-            if (read == 0) {
-                // EOF; pipe fully drained.
-                break;
-            }
+            DWORD avail = 0;
+            if (!PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr)) break;
+            if (avail == 0) break;
+            DWORD toRead = (DWORD)std::min<std::size_t>(sizeof(buf), avail);
             std::size_t space = limit - target.size();
-            std::size_t toCopy = std::min<std::size_t>(read, space);
-            target.append(buf, toCopy);
-            if (toCopy < read) { outputLimitHit = true; break; }
+            if (toRead > space) toRead = (DWORD)space;
+            if (toRead == 0) { outputLimitHit = true; break; }
+            if (!ReadFile(h, buf, toRead, &read, nullptr) || read == 0) break;
+            target.append(buf, read);
+            if (static_cast<std::size_t>(read) < toRead) { outputLimitHit = true; break; }
         }
     }
 
     DWORD exitCode = 0;
     if (!GetExitCodeProcess(hProcess.h, &exitCode)) {
         throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "GetExitCodeProcess failed");
+    }
+    if (exitCode == STILL_ACTIVE) {
+        // Process was not actually terminated; report internal error rather
+        // than exposing STILL_ACTIVE as a valid exit code.
+        throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "process still active");
     }
 
     result.stdout_bytes = to_bytes(stdoutBuf);

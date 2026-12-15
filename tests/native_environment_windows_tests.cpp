@@ -482,6 +482,44 @@ void test_proc_tree_cleanup() {
     }
 }
 
+void test_proc_env_block_empty() {
+    // Empty allowlist must produce a valid empty environment block (\0\0).
+    // A variable set in the parent must NOT reach the child.
+    SetEnvironmentVariableW(L"OGK_TEST_BLOCK_EMPTY", L"should-not-inherit");
+    proc::Fixture f(std::vector<std::string>{});
+    auto r = f.run({"env", "OGK_TEST_BLOCK_EMPTY"});
+    check(proc::bytes_to_string(r.stdout_bytes).find("<unset>") != std::string::npos,
+          "empty block: parent var not inherited");
+    SetEnvironmentVariableW(L"OGK_TEST_BLOCK_EMPTY", nullptr);
+}
+
+void test_proc_descendant_holds_pipe() {
+    proc::Fixture f;
+    auto pidfile = f.ws / "descendant_pid.txt";
+    // Root spawns a child holding inherited pipe handles, then exits.
+    // Execution must return within bounded time (no blocking drain).
+    auto r = f.run({"spawn-and-exit", pidfile.string()}, std::chrono::seconds(10));
+    check(r.stop_reason == ogk::env::ProcessStopReason::Exited,
+          "root exited normally");
+    check(r.exit_code.has_value() && *r.exit_code == 0, "root exit code 0");
+
+    std::ifstream in(pidfile);
+    std::string pidstr; std::getline(in, pidstr);
+    check(!pidstr.empty(), "descendant pid recorded");
+    unsigned long pid = std::stoul(pidstr);
+
+    // The descendant must be cleaned up by the Job Object.
+    HANDLE hp = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+    if (!hp) {
+        DWORD err = GetLastError();
+        check(err == ERROR_INVALID_PARAMETER, "descendant process gone (invalid pid)");
+    } else {
+        DWORD w = WaitForSingleObject(hp, 3000);
+        CloseHandle(hp);
+        check(w == WAIT_OBJECT_0, "descendant terminated by tree cleanup");
+    }
+}
+
 int main()
 {
     run_test("regular file operations", test_regular_file_operations);
@@ -511,7 +549,9 @@ int main()
     run_test("proc env allowlist", test_proc_env_allowlist);
     run_test("proc env empty", test_proc_env_empty);
     run_test("proc env empty value", test_proc_env_empty_value);
+    run_test("proc env block empty", test_proc_env_block_empty);
     run_test("proc tree cleanup", test_proc_tree_cleanup);
+    run_test("proc descendant holds pipe", test_proc_descendant_holds_pipe);
 
     std::cout << "\n========== WINDOWS TEST SUMMARY ==========\n";
     std::cout << "Passed:  " << passed_tests << '\n';
