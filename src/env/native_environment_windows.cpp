@@ -171,11 +171,13 @@ ProcessResult NativeEnvironment::run_process_windows(
 
     // pipes
     SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
-    HandleGuard hStdoutR, hStdoutW, hStderrR, hStderrW;
+    HandleGuard hStdoutR, hStdoutW, hStderrR, hStderrW, hStdinR, hStdinW;
     if (!CreatePipe(&hStdoutR.h, &hStdoutW.h, &sa, 0)) throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "pipe");
     if (!CreatePipe(&hStderrR.h, &hStderrW.h, &sa, 0)) throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "pipe");
+    if (!CreatePipe(&hStdinR.h, &hStdinW.h, &sa, 0)) throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "pipe");
     SetHandleInformation(hStdoutR.h, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(hStderrR.h, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(hStdinR.h, HANDLE_FLAG_INHERIT, 0);
 
     // STARTUPINFOEX with handle list
     SIZE_T attrSize = 0;
@@ -185,7 +187,7 @@ ProcessResult NativeEnvironment::run_process_windows(
     if (!InitializeProcThreadAttributeList(attrList, 1, 0, &attrSize)) {
         throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "attr init");
     }
-    HANDLE handles[] = { hStdoutW.h, hStderrW.h };
+    HANDLE handles[] = { hStdinW.h, hStdoutW.h, hStderrW.h };
     if (!UpdateProcThreadAttribute(attrList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, sizeof(handles), nullptr, nullptr)) {
         DeleteProcThreadAttributeList(attrList);
         throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "attr update");
@@ -196,7 +198,7 @@ ProcessResult NativeEnvironment::run_process_windows(
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     si.StartupInfo.hStdOutput = hStdoutW.h;
     si.StartupInfo.hStdError = hStderrW.h;
-    si.StartupInfo.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.StartupInfo.hStdInput = hStdinW.h;
     si.lpAttributeList = attrList;
 
     // job object
@@ -250,6 +252,7 @@ ProcessResult NativeEnvironment::run_process_windows(
     DeleteProcThreadAttributeList(attrList);
 
     // close write ends in parent (closes the handles, then detaches guard)
+    if (hStdinW.h) { CloseHandle(hStdinW.h); hStdinW.h = nullptr; }
     if (hStdoutW.h) { CloseHandle(hStdoutW.h); hStdoutW.h = nullptr; }
     if (hStderrW.h) { CloseHandle(hStderrW.h); hStderrW.h = nullptr; }
 
