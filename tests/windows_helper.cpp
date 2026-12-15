@@ -64,6 +64,15 @@ int wmain(int argc, wchar_t** argv) {
         while (left > 0) { long c = left > 1024 ? 1024 : left; write_utf8(out, co.substr(0, c)); write_utf8(err, ce.substr(0, c)); left -= c; }
         return 0;
     }
+    static const std::string kUnicodePayload = "ti\u1EBFng Vi\u1EC7t \U0001F525";
+    if (mode == L"write-unicode-stdout") {
+        write_utf8(out, kUnicodePayload);
+        return 0;
+    }
+    if (mode == L"write-unicode-stderr") {
+        write_utf8(err, kUnicodePayload);
+        return 0;
+    }
     if (mode == L"sleep-sec" && argc >= 3) {
         long s = wcstol(argv[2], nullptr, 10);
         Sleep((DWORD)(s * 1000));

@@ -79,6 +79,23 @@ ProcessResult NativeEnvironment::run_process_windows(
 ) const {
     ProcessResult result{};
 
+    if (request.executable.empty() ||
+        request.executable.find('\0') != std::string::npos) {
+        throw EnvironmentError(EnvironmentErrorKind::InvalidArgument,
+            "Executable must be a non-empty path without NUL bytes");
+    }
+    const std::filesystem::path requested_executable(request.executable);
+    if (!requested_executable.is_absolute()) {
+        throw EnvironmentError(EnvironmentErrorKind::InvalidArgument,
+            "Executable path must be absolute");
+    }
+    for (const auto& argument : request.arguments) {
+        if (argument.find('\0') != std::string::npos) {
+            throw EnvironmentError(EnvironmentErrorKind::InvalidArgument,
+                "Process arguments cannot contain NUL bytes");
+        }
+    }
+
     // allowlist check
     bool allowed = false;
     for (auto& a : executable_allowlist) {
@@ -217,10 +234,22 @@ ProcessResult NativeEnvironment::run_process_windows(
         throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "resume failed");
     }
 
-    auto timeoutMs = request.timeout.count() > 0 ? request.timeout : kDefaultTimeout;
-    if (timeoutMs > kMaxTimeout) timeoutMs = kMaxTimeout;
-    std::size_t stdoutLimit = request.stdout_limit_bytes > 0 ? request.stdout_limit_bytes : kMaxOutputBytes;
-    std::size_t stderrLimit = request.stderr_limit_bytes > 0 ? request.stderr_limit_bytes : kMaxOutputBytes;
+    std::chrono::milliseconds timeout = request.timeout;
+    if (timeout.count() == 0) {
+        timeout = kDefaultTimeout;
+    }
+    if (timeout.count() < 0 || timeout > kMaxTimeout) {
+        throw EnvironmentError(EnvironmentErrorKind::InvalidArgument,
+            "Process timeout must be greater than zero and at most 60 seconds");
+    }
+    auto timeoutMs = timeout;
+    if (request.stdout_limit_bytes > kMaxOutputBytes ||
+        request.stderr_limit_bytes > kMaxOutputBytes) {
+        throw EnvironmentError(EnvironmentErrorKind::InvalidArgument,
+            "Process output limits cannot exceed 1 MiB per stream");
+    }
+    std::size_t stdoutLimit = request.stdout_limit_bytes;
+    std::size_t stderrLimit = request.stderr_limit_bytes;
 
     std::string stdoutBuf, stderrBuf;
     bool outputLimitHit = false;
@@ -327,23 +356,33 @@ ProcessResult NativeEnvironment::run_process_windows(
         }
     }
 
+    if (timedOut) {
+        result.stop_reason = ProcessStopReason::TimedOut;
+        result.truncated = outputLimitHit;
+        result.stdout_bytes = to_bytes(stdoutBuf);
+        result.stderr_bytes = to_bytes(stderrBuf);
+        return result;
+    }
+    if (outputLimitHit) {
+        result.stop_reason = ProcessStopReason::OutputLimit;
+        result.truncated = true;
+        result.stdout_bytes = to_bytes(stdoutBuf);
+        result.stderr_bytes = to_bytes(stderrBuf);
+        return result;
+    }
+
+    result.stop_reason = ProcessStopReason::Exited;
+    result.truncated = false;
     DWORD exitCode = 0;
     if (!GetExitCodeProcess(hProcess.h, &exitCode)) {
         throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "GetExitCodeProcess failed");
     }
     if (exitCode == STILL_ACTIVE) {
-        // Process was not actually terminated; report internal error rather
-        // than exposing STILL_ACTIVE as a valid exit code.
         throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "process still active");
     }
-
+    result.exit_code = (int)exitCode;
     result.stdout_bytes = to_bytes(stdoutBuf);
     result.stderr_bytes = to_bytes(stderrBuf);
-    result.exit_code = (int)exitCode;
-    if (timedOut) result.stop_reason = ProcessStopReason::TimedOut;
-    else if (outputLimitHit) result.stop_reason = ProcessStopReason::OutputLimit;
-    else result.stop_reason = ProcessStopReason::Exited;
-    result.truncated = outputLimitHit;
     return result;
 }
 

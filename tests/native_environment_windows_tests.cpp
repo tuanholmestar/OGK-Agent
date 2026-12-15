@@ -520,6 +520,105 @@ void test_proc_descendant_holds_pipe() {
     }
 }
 
+void test_proc_special_chars()
+{
+    proc::Fixture f;
+    const std::string special = "&|%^><!abc";
+    auto r = f.run({"echo-args", special});
+    check(r.exit_code.has_value() && *r.exit_code == 0, "exit 0");
+    check(proc::bytes_to_string(r.stdout_bytes) == special + "\n", "special chars verbatim");
+}
+
+void test_proc_unicode_args()
+{
+    proc::Fixture f;
+    const std::string unicode_arg = "ti\u1EBFng Vi\u1EC7t \U0001F525";
+    auto r = f.run({"echo-args", unicode_arg});
+    check(r.exit_code.has_value() && *r.exit_code == 0, "exit 0");
+    check(proc::bytes_to_string(r.stdout_bytes) == unicode_arg + "\n", "unicode arg verbatim");
+}
+
+void test_proc_unicode_stdout_stderr()
+{
+    proc::Fixture f;
+    const std::string payload = "ti\u1EBFng Vi\u1EC7t \U0001F525";
+    auto r = f.run({"write-unicode-stdout"});
+    check(r.exit_code.has_value() && *r.exit_code == 0, "unicode stdout exit 0");
+    check(proc::bytes_to_string(r.stdout_bytes) == payload, "unicode stdout verbatim");
+    auto r2 = f.run({"write-unicode-stderr"});
+    check(r2.exit_code.has_value() && *r2.exit_code == 0, "unicode stderr exit 0");
+    check(proc::bytes_to_string(r2.stderr_bytes) == payload, "unicode stderr verbatim");
+}
+
+void test_proc_executable_not_in_allowlist()
+{
+    std::filesystem::path ws =
+        std::filesystem::temp_directory_path() /
+        ("ogk_win_noallow_" + std::to_string(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::create_directories(ws, ec);
+    NativeEnvironment env(ws, {}, {});
+    check_environment_error(
+        [&] {
+            (void)env.run_process(ogk::env::ProcessRequest{
+                proc::helper_path().string(), {}, std::chrono::seconds(5), 1024, 1024
+            });
+        },
+        ogk::env::EnvironmentErrorKind::PermissionDenied,
+        "executable not in allowlist rejected"
+    );
+    std::error_code ignored;
+    std::filesystem::remove_all(ws, ignored);
+}
+
+void test_proc_invalid_utf8_argument()
+{
+    proc::Fixture f;
+    check_environment_error(
+        [&] {
+            (void)f.run({"echo-args", std::string("\xC3\x28", 2)});
+        },
+        ogk::env::EnvironmentErrorKind::InvalidArgument,
+        "invalid UTF-8 argument rejected"
+    );
+}
+
+void test_proc_embedded_nul_argument()
+{
+    proc::Fixture f;
+    check_environment_error(
+        [&] {
+            (void)f.run({"echo-args", std::string("before\0after", 12)});
+        },
+        ogk::env::EnvironmentErrorKind::InvalidArgument,
+        "embedded NUL argument rejected"
+    );
+}
+
+void test_proc_both_streams_over_limit()
+{
+    proc::Fixture f;
+    auto r = f.run({"write-both", "200000"}, std::chrono::seconds(5), 100, 100);
+    check(r.stop_reason == ogk::env::ProcessStopReason::OutputLimit, "both streams over limit");
+    check(r.truncated, "both streams truncated");
+    check(r.stdout_bytes.size() <= 100, "stdout <= limit");
+    check(r.stderr_bytes.size() <= 100, "stderr <= limit");
+    check(!r.exit_code.has_value(), "forced stop has no exit code");
+}
+
+void test_proc_repeated_cleanup()
+{
+    proc::Fixture f;
+    for (int i = 0; i < 10; ++i) {
+        auto r = f.run({"echo-args", "cleanup", std::to_string(i)});
+        check(r.exit_code.has_value() && *r.exit_code == 0, "repeated run exit 0");
+        check(
+            proc::bytes_to_string(r.stdout_bytes) == "cleanup " + std::to_string(i) + "\n",
+            "repeated run output verbatim"
+        );
+    }
+}
+
 int main()
 {
     run_test("regular file operations", test_regular_file_operations);
@@ -552,6 +651,14 @@ int main()
     run_test("proc env block empty", test_proc_env_block_empty);
     run_test("proc tree cleanup", test_proc_tree_cleanup);
     run_test("proc descendant holds pipe", test_proc_descendant_holds_pipe);
+    run_test("proc special characters", test_proc_special_chars);
+    run_test("proc unicode arguments", test_proc_unicode_args);
+    run_test("proc unicode stdout/stderr", test_proc_unicode_stdout_stderr);
+    run_test("proc executable not in allowlist", test_proc_executable_not_in_allowlist);
+    run_test("proc invalid UTF-8 argument", test_proc_invalid_utf8_argument);
+    run_test("proc embedded NUL argument", test_proc_embedded_nul_argument);
+    run_test("proc both streams over limit", test_proc_both_streams_over_limit);
+    run_test("proc repeated cleanup", test_proc_repeated_cleanup);
 
     std::cout << "\n========== WINDOWS TEST SUMMARY ==========\n";
     std::cout << "Passed:  " << passed_tests << '\n';
