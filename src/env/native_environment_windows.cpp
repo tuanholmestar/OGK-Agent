@@ -101,22 +101,23 @@ ProcessResult NativeEnvironment::run_process_windows(
         cmd += quote_arg(to_wide(a));
     }
 
-    // build env block
+    // build env block (allowlisted variables only; no parent inheritance)
     std::wstring envBlock;
     for (auto& name : environment_variable_allowlist) {
-        // validate name
         if (name.empty()) continue;
-        char* val = nullptr;
-        size_t len = 0;
-        if (_dupenv_s(&val, &len, name.c_str()) == 0 && val) {
-            envBlock += to_wide(name);
-            envBlock += L"=";
-            envBlock += to_wide(std::string(val));
-            envBlock.push_back(L'\0');
-            free(val);
-        }
+        if (name.find('=') != std::string::npos) continue;
+        std::wstring wname = to_wide(name);
+        DWORD needed = GetEnvironmentVariableW(wname.c_str(), nullptr, 0);
+        if (needed == 0) continue; // variable not set
+        std::wstring wval(needed, L'\0');
+        DWORD got = GetEnvironmentVariableW(wname.c_str(), wval.data(), needed);
+        if (got == 0) continue;
+        wval.resize(got);
+        envBlock += wname;
+        envBlock.push_back(L'=');
+        envBlock += wval;
+        envBlock.push_back(L'\0');
     }
-    envBlock.push_back(L'\0');
     envBlock.push_back(L'\0');
 
     // pipes
@@ -184,22 +185,25 @@ ProcessResult NativeEnvironment::run_process_windows(
     hProcess.h = pi.hProcess;
 
     if (!AssignProcessToJobObject(job.h, hProcess.h)) {
-        TerminateJobObject(job.h, 1);
+        DWORD err = GetLastError();
+        TerminateProcess(hProcess.h, 1);
+        WaitForSingleObject(hProcess.h, 5000);
         DeleteProcThreadAttributeList(attrList);
+        (void)err;
         throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "job assign");
     }
 
     DeleteProcThreadAttributeList(attrList);
 
-    // close write ends in parent
-    hStdoutW.h = nullptr; // ownership transferred? We'll close via guard reset
-    // Actually guard still owns; reset to avoid double. We'll just close now:
-    // Reopen: simpler: close handles
-    // (guard destructor handles, but we need them closed before read; close now)
-    CloseHandle(hStdoutW.h); hStdoutW.h = nullptr;
-    CloseHandle(hStderrW.h); hStderrW.h = nullptr;
+    // close write ends in parent (closes the handles, then detaches guard)
+    if (hStdoutW.h) { CloseHandle(hStdoutW.h); hStdoutW.h = nullptr; }
+    if (hStderrW.h) { CloseHandle(hStderrW.h); hStderrW.h = nullptr; }
 
-    ResumeThread(hThread.h);
+    if (ResumeThread(hThread.h) == static_cast<DWORD>(-1)) {
+        TerminateProcess(hProcess.h, 1);
+        WaitForSingleObject(hProcess.h, 5000);
+        throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "resume failed");
+    }
 
     auto timeoutMs = request.timeout.count() > 0 ? request.timeout : kDefaultTimeout;
     if (timeoutMs > kMaxTimeout) timeoutMs = kMaxTimeout;

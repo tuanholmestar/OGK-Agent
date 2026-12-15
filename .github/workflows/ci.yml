@@ -76,3 +76,66 @@ jobs:
           if [ -f mock_server.pid ]; then
             kill "$(cat mock_server.pid)" 2>/dev/null || true
           fi
+
+  build-and-test-windows:
+    name: Build and test (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies (vcpkg)
+        shell: pwsh
+        run: |
+          vcpkg install curl sqlite3 nlohmann-json --triplet x64-windows
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake -S . -B build -DBUILD_TESTING=ON -DOGK_BUILD_EXAMPLES=ON `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build build --config Debug --parallel 2
+
+      - name: Start mock Ollama server
+        shell: pwsh
+        run: |
+          $proc = Start-Process python -ArgumentList "tests/mock_server.py" -PassThru -RedirectStandardOutput mock_server.log -RedirectStandardError mock_server.err
+          $proc.Id | Set-Content mock_server.pid
+          $deadline = (Get-Date).AddSeconds(30)
+          $ready = $false
+          while ((Get-Date) -lt $deadline) {
+            try {
+              $c = New-Object System.Net.Sockets.TcpClient
+              $c.Connect("127.0.0.1", 8000)
+              $c.Close()
+              $ready = $true
+              break
+            } catch { Start-Sleep -Milliseconds 500 }
+          }
+          if (-not $ready) { Write-Error "Mock server did not start"; exit 1 }
+
+      - name: Run tests
+        shell: pwsh
+        run: ctest --test-dir build -C Debug --output-on-failure
+
+      - name: Show mock server log on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          if (Test-Path mock_server.log) { Get-Content mock_server.log }
+          if (Test-Path mock_server.err) { Get-Content mock_server.err }
+
+      - name: Stop mock Ollama server
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path mock_server.pid) {
+            $pidToKill = Get-Content mock_server.pid
+            Stop-Process -Id $pidToKill -Force -ErrorAction SilentlyContinue
+          }

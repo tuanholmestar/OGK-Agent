@@ -21,6 +21,13 @@
 #include <utility>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 using namespace std::chrono_literals;
 using ogk::env::testing::FakeEnvironment;
 using ogk::tools::ExecTool;
@@ -1084,7 +1091,12 @@ int main()
     });
 
 #if defined(_WIN32)
-    run_test("windows NativeEnvironment reports ResourceUnavailable", []() {
+    run_test("windows native execution via helper", []() {
+        wchar_t buf[MAX_PATH];
+        GetModuleFileNameW(nullptr, buf, MAX_PATH);
+        const std::filesystem::path helper =
+            std::filesystem::path(buf).parent_path() / "ogk_windows_helper.exe";
+        check(std::filesystem::exists(helper), "windows helper fixture exists");
         const std::filesystem::path workspace =
             std::filesystem::temp_directory_path() /
             ("ogk-exec-tool-windows-" +
@@ -1092,12 +1104,12 @@ int main()
                                 .time_since_epoch()
                                 .count()));
         std::filesystem::create_directories(workspace);
-        ogk::env::NativeEnvironment environment(workspace, {}, {});
+        ogk::env::NativeEnvironment environment(workspace, {helper}, {});
         ExecTool tool(environment);
         const auto result = tool.execute(make_arguments(
-            (workspace / "fixture-tool.exe").string(), {}));
-        check_error(result, ogk::tools::ErrorCode::ResourceUnavailable,
-                    "windows native process execution");
+            helper.string(), {"echo-args", "hello"}));
+        check(result.success(), "windows native execution succeeds");
+        check(result.data().contains("stdout"), "result carries stdout");
         std::error_code ignored;
         std::filesystem::remove_all(workspace, ignored);
     });

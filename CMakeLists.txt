@@ -368,6 +368,15 @@ if(BUILD_TESTING)
                 ogk_agent
         )
 
+        add_executable(ogk_windows_helper
+            tests/windows_helper.cpp
+        )
+        if(MINGW)
+            target_link_options(ogk_windows_helper PRIVATE -municode)
+        endif()
+        add_dependencies(ogk_native_environment_windows_tests ogk_windows_helper)
+        add_dependencies(ogk_exec_tool_tests ogk_windows_helper)
+
         add_test(
             NAME ogk_native_environment_windows_tests
             COMMAND ogk_native_environment_windows_tests

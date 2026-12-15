@@ -312,6 +312,147 @@ void test_rejects_reparse_points_without_following_them()
 
 } // namespace
 
+
+// ---- native process execution tests ----
+namespace proc {
+
+std::filesystem::path helper_path() {
+    wchar_t buf[MAX_PATH];
+    GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    std::filesystem::path exe = buf;
+    auto dir = exe.parent_path();
+    return dir / "ogk_windows_helper.exe";
+}
+
+std::string bytes_to_string(const std::vector<std::byte>& b) {
+    return std::string(reinterpret_cast<const char*>(b.data()), b.size());
+}
+
+struct Fixture {
+    std::filesystem::path ws;
+    NativeEnvironment env;
+    std::filesystem::path helper;
+    explicit Fixture(std::vector<std::string> env_allow = {})
+        : ws(std::filesystem::temp_directory_path() / ("ogk_wintest_" + std::to_string(GetCurrentProcessId()))),
+          helper(helper_path()),
+          env(ws, {helper}, env_allow) {
+        std::filesystem::create_directories(ws);
+    }
+    ~Fixture() { std::error_code ec; std::filesystem::remove_all(ws, ec); }
+    Fixture(const Fixture&) = delete;
+    Fixture& operator=(const Fixture&) = delete;
+    Fixture(Fixture&&) = delete;
+    Fixture& operator=(Fixture&&) = delete;
+    ogk::env::ProcessResult run(std::vector<std::string> args,
+                                std::chrono::milliseconds timeout = std::chrono::seconds(5),
+                                std::size_t out_limit = 1024*1024, std::size_t err_limit = 1024*1024) {
+        ogk::env::ProcessRequest req{};
+        req.executable = helper.string();
+        req.arguments = args;
+        req.timeout = timeout;
+        req.stdout_limit_bytes = out_limit;
+        req.stderr_limit_bytes = err_limit;
+        return env.run_process(req);
+    }
+};
+
+} // namespace proc
+
+void test_proc_basic_echo() {
+    proc::Fixture f;
+    auto r = f.run({"echo-args", "hello", "world"});
+    check(r.exit_code.has_value() && *r.exit_code == 0, "exit code 0");
+    check(proc::bytes_to_string(r.stdout_bytes) == "hello\nworld\n", "stdout echo");
+}
+
+void test_proc_args_spaces_and_empty() {
+    proc::Fixture f;
+    auto r = f.run({"echo-args", "a b", "", "x\"y", "back\\"});
+    check(r.exit_code.has_value() && *r.exit_code == 0, "exit 0");
+    check(proc::bytes_to_string(r.stdout_bytes) == "a b\n\nx\"y\nback\\\n", "args verbatim");
+}
+
+void test_proc_nonzero_exit() {
+    proc::Fixture f;
+    auto r = f.run({"exit-code", "7"});
+    check(r.exit_code.has_value() && *r.exit_code == 7, "exit 7");
+}
+
+void test_proc_stdout_limit_exact() {
+    proc::Fixture f;
+    auto r = f.run({"write-stdout", "100"}, std::chrono::seconds(5), 100, 1024);
+    check(r.stop_reason == ogk::env::ProcessStopReason::Exited, "exact limit not output-limit");
+    check(!r.truncated, "exact limit not truncated");
+    check(r.stdout_bytes.size() == 100, "capture 100 bytes");
+}
+
+void test_proc_stdout_limit_exceeded() {
+    proc::Fixture f;
+    auto r = f.run({"write-stdout", "101"}, std::chrono::seconds(5), 100, 1024);
+    check(r.stop_reason == ogk::env::ProcessStopReason::OutputLimit, "101 > 100 is output-limit");
+    check(r.truncated, "truncated true");
+    check(r.stdout_bytes.size() <= 100, "retained <= limit");
+}
+
+void test_proc_stderr_limit() {
+    proc::Fixture f;
+    auto r = f.run({"write-stderr", "50"}, std::chrono::seconds(5), 1024, 50);
+    check(r.stop_reason == ogk::env::ProcessStopReason::Exited, "stderr exact not limit");
+    check(r.stderr_bytes.size() == 50, "stderr 50 bytes");
+    auto r2 = f.run({"write-stderr", "51"}, std::chrono::seconds(5), 1024, 50);
+    check(r2.stop_reason == ogk::env::ProcessStopReason::OutputLimit, "stderr over limit");
+    check(r2.truncated, "stderr truncated");
+}
+
+void test_proc_both_large() {
+    proc::Fixture f;
+    auto r = f.run({"write-both", "200000"});
+    check(r.exit_code.has_value() && *r.exit_code == 0, "both streams exit 0");
+}
+
+void test_proc_timeout() {
+    proc::Fixture f;
+    auto r = f.run({"sleep-sec", "30"}, std::chrono::milliseconds(500));
+    check(r.stop_reason == ogk::env::ProcessStopReason::TimedOut, "timeout stop reason");
+}
+
+void test_proc_env_allowlist() {
+    SetEnvironmentVariableW(L"OGK_TEST_ALLOWED", L"yes-value");
+    SetEnvironmentVariableW(L"OGK_TEST_SECRET", L"nope");
+    proc::Fixture f({"OGK_TEST_ALLOWED"});
+    auto r = f.run({"env", "OGK_TEST_ALLOWED"});
+    check(proc::bytes_to_string(r.stdout_bytes).find("yes-value") != std::string::npos, "allowed var present");
+    auto r2 = f.run({"env", "OGK_TEST_SECRET"});
+    check(proc::bytes_to_string(r2.stdout_bytes).find("nope") == std::string::npos, "non-allowed var absent");
+    check(proc::bytes_to_string(r2.stdout_bytes).find("<unset>") != std::string::npos, "non-allowed var unset");
+    SetEnvironmentVariableW(L"OGK_TEST_ALLOWED", nullptr);
+    SetEnvironmentVariableW(L"OGK_TEST_SECRET", nullptr);
+}
+
+void test_proc_env_empty() {
+    proc::Fixture f(std::vector<std::string>{});
+    auto r = f.run({"env", "PATH"});
+    // empty allowlist => child gets empty environment
+    check(proc::bytes_to_string(r.stdout_bytes).find("<unset>") != std::string::npos, "empty env: PATH unset");
+}
+
+void test_proc_tree_cleanup() {
+    proc::Fixture f;
+    auto pidfile = f.ws / "child_pid.txt";
+    auto r = f.run({"spawn-hold", pidfile.string()}, std::chrono::milliseconds(1500));
+    check(r.stop_reason == ogk::env::ProcessStopReason::TimedOut, "spawn-hold times out");
+    std::ifstream in(pidfile);
+    std::string pidstr; std::getline(in, pidstr);
+    check(!pidstr.empty(), "child pid recorded");
+    unsigned long pid = std::stoul(pidstr);
+    HANDLE hp = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+    if (hp) {
+        DWORD w = WaitForSingleObject(hp, 3000);
+        CloseHandle(hp);
+        check(w == WAIT_OBJECT_0, "child process terminated by tree cleanup");
+    }
+}
+
 int main()
 {
     run_test("regular file operations", test_regular_file_operations);
@@ -328,6 +469,19 @@ int main()
         "rejects reparse points",
         test_rejects_reparse_points_without_following_them
     );
+
+
+    run_test("proc basic echo", test_proc_basic_echo);
+    run_test("proc args spaces/empty/quotes", test_proc_args_spaces_and_empty);
+    run_test("proc nonzero exit", test_proc_nonzero_exit);
+    run_test("proc stdout exact limit", test_proc_stdout_limit_exact);
+    run_test("proc stdout limit+1", test_proc_stdout_limit_exceeded);
+    run_test("proc stderr limits", test_proc_stderr_limit);
+    run_test("proc both streams large", test_proc_both_large);
+    run_test("proc timeout", test_proc_timeout);
+    run_test("proc env allowlist", test_proc_env_allowlist);
+    run_test("proc env empty", test_proc_env_empty);
+    run_test("proc tree cleanup", test_proc_tree_cleanup);
 
     std::cout << "\n========== WINDOWS TEST SUMMARY ==========\n";
     std::cout << "Passed:  " << passed_tests << '\n';
