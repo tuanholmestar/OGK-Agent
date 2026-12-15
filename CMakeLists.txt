@@ -48,6 +48,12 @@ find_package(CURL REQUIRED)
 # SQLite dependency
 find_package(SQLite3 REQUIRED)
 
+# vcpkg's sqlite3 port provides SQLite3::SQLite3; the code references
+# SQLite::SQLite3. Create a compatibility alias on Windows where needed.
+if(WIN32 AND TARGET SQLite3::SQLite3 AND NOT TARGET SQLite::SQLite3)
+    add_library(SQLite::SQLite3 ALIAS SQLite3::SQLite3)
+endif()
+
 # Main library
 add_library(ogk_agent
     src/env/native_environment.cpp
@@ -63,7 +69,7 @@ add_library(ogk_agent
     src/tools/tool_error.cpp
     src/tools/calculator_tool.cpp
     src/tools/clarify_tool.cpp
-    src/tools/read_file_tool.cpp
+    src/tools/exec_tool.cpp    src/tools/read_file_tool.cpp
     src/tools/memory_tool.cpp
     src/tools/json_schema_validator.cpp
     src/tools/tool_policy.cpp
@@ -94,6 +100,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+    target_sources(ogk_agent
+        PRIVATE
+            src/env/native_environment_windows.cpp
+    )
+endif()
+
 target_include_directories(ogk_agent
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -109,6 +122,7 @@ target_link_libraries(ogk_agent
 )
 
 if(WIN32)
+    target_compile_definitions(ogk_agent_options INTERFACE NOMINMAX)
     target_link_libraries(ogk_agent PRIVATE ntdll)
 endif()
 
@@ -199,6 +213,21 @@ if(BUILD_TESTING)
     add_test(
         NAME ogk_loop_detector_tests
         COMMAND ogk_loop_detector_tests
+    )
+
+    # ExecTool Tests (FakeEnvironment; runs on every platform)
+    add_executable(ogk_exec_tool_tests
+        tests/exec_tool_tests.cpp
+    )
+
+    target_link_libraries(ogk_exec_tool_tests
+        PRIVATE
+            ogk_agent
+    )
+
+    add_test(
+        NAME ogk_exec_tool_tests
+        COMMAND ogk_exec_tool_tests
     )
 
     # Harness Tests (Phase 5 + WP6.2)
@@ -345,6 +374,15 @@ if(BUILD_TESTING)
             PRIVATE
                 ogk_agent
         )
+
+        add_executable(ogk_windows_helper
+            tests/windows_helper.cpp
+        )
+        if(MINGW)
+            target_link_options(ogk_windows_helper PRIVATE -municode)
+        endif()
+        add_dependencies(ogk_native_environment_windows_tests ogk_windows_helper)
+        add_dependencies(ogk_exec_tool_tests ogk_windows_helper)
 
         add_test(
             NAME ogk_native_environment_windows_tests

@@ -1,0 +1,351 @@
+#include <ogk/env/native_environment.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+namespace ogk::env {
+namespace {
+
+constexpr std::size_t kMaxOutputBytes = 1024U * 1024U;
+constexpr auto kDefaultTimeout = std::chrono::seconds(10);
+constexpr auto kMaxTimeout = std::chrono::seconds(60);
+
+struct HandleGuard {
+    HANDLE h = nullptr;
+    ~HandleGuard() { if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h); }
+};
+
+std::wstring to_wide(const std::string& s) {
+    if (s.empty()) return {};
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), (int)s.size(), nullptr, 0);
+    if (n <= 0) throw EnvironmentError(EnvironmentErrorKind::InvalidArgument, "Invalid UTF-8");
+    std::wstring w(n, L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), (int)s.size(), w.data(), n);
+    return w;
+}
+
+std::string from_wide(const std::wstring& w) {
+    if (w.empty()) return {};
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return {};
+    std::string s(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+std::wstring quote_arg(const std::wstring& arg) {
+    if (arg.empty()) return L"\"\"";
+    bool need = false;
+    for (wchar_t c : arg) {
+        if (c == L' ' || c == L'\t' || c == L'"' || c == L'\\') { need = true; break; }
+    }
+    if (!need) return arg;
+    std::wstring out = L"\"";
+    std::size_t backslashes = 0;
+    for (wchar_t c : arg) {
+        if (c == L'\\') { ++backslashes; }
+        else if (c == L'"') { out.append(backslashes * 2 + 1, L'\\'); out += c; backslashes = 0; }
+        else { out.append(backslashes, L'\\'); out += c; backslashes = 0; }
+    }
+    out.append(backslashes * 2, L'\\');
+    out += L"\"";
+    return out;
+}
+
+std::vector<std::byte> to_bytes(const std::string& s) {
+    return {reinterpret_cast<const std::byte*>(s.data()),
+            reinterpret_cast<const std::byte*>(s.data()) + s.size()};
+}
+
+} // namespace
+
+ProcessResult NativeEnvironment::run_process_windows(
+    const ProcessRequest& request,
+    const std::filesystem::path& workspace_root,
+    const std::vector<std::filesystem::path>& executable_allowlist,
+    const std::vector<std::string>& environment_variable_allowlist
+) const {
+    ProcessResult result{};
+
+    // allowlist check
+    bool allowed = false;
+    for (auto& a : executable_allowlist) {
+        std::error_code ec;
+        if (std::filesystem::equivalent(a, request.executable, ec) && !ec) { allowed = true; break; }
+    }
+    if (!allowed) {
+        throw EnvironmentError(EnvironmentErrorKind::PermissionDenied, "Executable not allowed");
+    }
+    if (!std::filesystem::exists(request.executable)) {
+        throw EnvironmentError(EnvironmentErrorKind::NotFound, "Executable not found");
+    }
+
+    std::wstring exeWide = to_wide(request.executable);
+    // build command line
+    std::wstring cmd = quote_arg(exeWide);
+    for (auto& a : request.arguments) {
+        to_wide(a); // validate UTF-8
+        cmd += L" ";
+        cmd += quote_arg(to_wide(a));
+    }
+
+    // build env block (allowlisted variables only; no parent inheritance)
+    // Format: NAME1=VAL1\0NAME2=VAL2\0\0
+    std::wstring envBlock;
+    for (auto& name : environment_variable_allowlist) {
+        if (name.empty()) continue;
+        if (name.find('=') != std::string::npos) continue;
+        std::wstring wname = to_wide(name);
+        DWORD needed = GetEnvironmentVariableW(wname.c_str(), nullptr, 0);
+        if (needed == 0) {
+            DWORD err = GetLastError();
+            if (err != ERROR_ENVVAR_NOT_FOUND) {
+                // Unexpected error querying the variable; skip it.
+            }
+            continue; // variable not set
+        }
+        std::wstring wval(needed, L'\0');
+        SetLastError(ERROR_SUCCESS);
+        DWORD got = GetEnvironmentVariableW(wname.c_str(), wval.data(), needed);
+        if (got == 0 && GetLastError() != ERROR_SUCCESS) continue;
+        wval.resize(got);
+        envBlock += wname;
+        envBlock.push_back(L'=');
+        envBlock += wval;
+        envBlock.push_back(L'\0');
+    }
+    // Block terminator: one additional NUL after the last entry.
+    // Empty allowlist must produce \0\0 (valid empty environment block).
+    const bool block_was_empty = envBlock.empty();
+    envBlock.push_back(L'\0');
+    if (block_was_empty) envBlock.push_back(L'\0');
+
+    // pipes
+    SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
+    HandleGuard hStdoutR, hStdoutW, hStderrR, hStderrW;
+    if (!CreatePipe(&hStdoutR.h, &hStdoutW.h, &sa, 0)) throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "pipe");
+    if (!CreatePipe(&hStderrR.h, &hStderrW.h, &sa, 0)) throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "pipe");
+    SetHandleInformation(hStdoutR.h, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(hStderrR.h, HANDLE_FLAG_INHERIT, 0);
+
+    // STARTUPINFOEX with handle list
+    SIZE_T attrSize = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &attrSize);
+    std::vector<std::byte> attrBuf(attrSize);
+    auto* attrList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrBuf.data());
+    if (!InitializeProcThreadAttributeList(attrList, 1, 0, &attrSize)) {
+        throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "attr init");
+    }
+    HANDLE handles[] = { hStdoutW.h, hStderrW.h };
+    if (!UpdateProcThreadAttribute(attrList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, sizeof(handles), nullptr, nullptr)) {
+        DeleteProcThreadAttributeList(attrList);
+        throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "attr update");
+    }
+
+    STARTUPINFOEXW si{};
+    si.StartupInfo.cb = sizeof(si);
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdOutput = hStdoutW.h;
+    si.StartupInfo.hStdError = hStderrW.h;
+    si.StartupInfo.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.lpAttributeList = attrList;
+
+    // job object
+    HandleGuard job;
+    job.h = CreateJobObjectW(nullptr, nullptr);
+    if (!job.h) {
+        DeleteProcThreadAttributeList(attrList);
+        throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "job create");
+    }
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+    jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!SetInformationJobObject(job.h, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli))) {
+        DeleteProcThreadAttributeList(attrList);
+        throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "job info");
+    }
+
+    std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
+    cmdBuf.push_back(L'\0');
+    std::wstring cwd = workspace_root.wstring();
+
+    PROCESS_INFORMATION pi{};
+    BOOL ok = CreateProcessW(
+        exeWide.c_str(),
+        cmdBuf.data(),
+        nullptr, nullptr, TRUE,
+        CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+        envBlock.data(),
+        cwd.c_str(), &si.StartupInfo, &pi);
+    if (!ok) {
+        DeleteProcThreadAttributeList(attrList);
+        throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "CreateProcess failed");
+    }
+    HandleGuard hThread, hProcess;
+    hThread.h = pi.hThread;
+    hProcess.h = pi.hProcess;
+
+    if (!AssignProcessToJobObject(job.h, hProcess.h)) {
+        DWORD err = GetLastError();
+        TerminateProcess(hProcess.h, 1);
+        WaitForSingleObject(hProcess.h, 5000);
+        DeleteProcThreadAttributeList(attrList);
+        (void)err;
+        throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "job assign");
+    }
+
+    DeleteProcThreadAttributeList(attrList);
+
+    // close write ends in parent (closes the handles, then detaches guard)
+    if (hStdoutW.h) { CloseHandle(hStdoutW.h); hStdoutW.h = nullptr; }
+    if (hStderrW.h) { CloseHandle(hStderrW.h); hStderrW.h = nullptr; }
+
+    if (ResumeThread(hThread.h) == static_cast<DWORD>(-1)) {
+        TerminateProcess(hProcess.h, 1);
+        WaitForSingleObject(hProcess.h, 5000);
+        throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "resume failed");
+    }
+
+    auto timeoutMs = request.timeout.count() > 0 ? request.timeout : kDefaultTimeout;
+    if (timeoutMs > kMaxTimeout) timeoutMs = kMaxTimeout;
+    std::size_t stdoutLimit = request.stdout_limit_bytes > 0 ? request.stdout_limit_bytes : kMaxOutputBytes;
+    std::size_t stderrLimit = request.stderr_limit_bytes > 0 ? request.stderr_limit_bytes : kMaxOutputBytes;
+
+    std::string stdoutBuf, stderrBuf;
+    bool outputLimitHit = false;
+    bool timedOut = false;
+
+    auto readPipe = [&](HANDLE h, std::string& target, std::size_t limit) {
+        char buf[4096];
+        DWORD avail = 0;
+        if (!PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr)) {
+            // Pipe may be closing; treat as no data available.
+            return;
+        }
+        if (avail == 0) return;
+        DWORD toRead = (DWORD)std::min<std::size_t>(sizeof(buf), avail);
+        if (target.size() >= limit) { toRead = 0; }
+        else if (target.size() + toRead > limit) toRead = (DWORD)(limit - target.size());
+        if (toRead == 0) {
+            // Limit reached; check if more data remains.
+            DWORD avail2 = 0;
+            if (PeekNamedPipe(h, nullptr, 0, nullptr, &avail2, nullptr) && avail2 > 0) {
+                outputLimitHit = true;
+            }
+            return;
+        }
+        DWORD read = 0;
+        if (!ReadFile(h, buf, toRead, &read, nullptr) || read == 0) {
+            // Read error or EOF; stop reading from this pipe.
+            return;
+        }
+        target.append(buf, read);
+        // Check if more data remains beyond the limit.
+        if (target.size() >= limit) {
+            DWORD avail2 = 0;
+            if (PeekNamedPipe(h, nullptr, 0, nullptr, &avail2, nullptr) && avail2 > 0) {
+                outputLimitHit = true;
+            }
+        }
+    };
+
+    DWORD start = GetTickCount();
+    while (true) {
+        DWORD waited = WaitForSingleObject(hProcess.h, 25);
+        if (waited == WAIT_FAILED) {
+            // Wait call itself failed (e.g. invalid handle); cannot safely
+            // continue. Report an internal error after cleanup.
+            DWORD wait_err = GetLastError();
+            TerminateJobObject(job.h, 1);
+            TerminateProcess(hProcess.h, 1);
+            (void)wait_err;
+            throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "WaitForSingleObject failed");
+        }
+        readPipe(hStdoutR.h, stdoutBuf, stdoutLimit);
+        readPipe(hStderrR.h, stderrBuf, stderrLimit);
+
+        if (stdoutBuf.size() >= stdoutLimit || stderrBuf.size() >= stderrLimit) {
+            // check if actually exceeded
+            DWORD a1=0,a2=0;
+            PeekNamedPipe(hStdoutR.h,nullptr,0,nullptr,&a1,nullptr);
+            PeekNamedPipe(hStderrR.h,nullptr,0,nullptr,&a2,nullptr);
+            if ((stdoutBuf.size() >= stdoutLimit && a1 > 0) || (stderrBuf.size() >= stderrLimit && a2 > 0)) {
+                outputLimitHit = true;
+            }
+        }
+
+        if (waited == WAIT_OBJECT_0) break;
+        if (outputLimitHit) break;
+        auto elapsed = GetTickCount() - start;
+        if (elapsed >= (DWORD)timeoutMs.count()) { timedOut = true; break; }
+    }
+
+    // Ensure the whole process tree is gone so no descendant can keep pipe
+    // write handles open and block the drain below.
+    if (!TerminateJobObject(job.h, 1)) {
+        // Job object termination failed; attempt direct process termination.
+        // Do not silently assume the tree is cleaned up.
+        TerminateProcess(hProcess.h, 1);
+    }
+    DWORD termWait = WaitForSingleObject(hProcess.h, 5000);
+    if (termWait == WAIT_FAILED || termWait == WAIT_TIMEOUT) {
+        // Process did not terminate within the bounded wait. Continue cleanup
+        // anyway to avoid hanging indefinitely, but the tree may not be fully
+        // gone. Pipe draining below is non-blocking to avoid deadlock.
+    }
+
+    // drain remaining - non-blocking via PeekNamedPipe to avoid deadlock
+    // when a descendant still holds a pipe write handle.
+    for (int i = 0; i < 2; ++i) {
+        HANDLE h = (i == 0) ? hStdoutR.h : hStderrR.h;
+        std::string& target = (i == 0) ? stdoutBuf : stderrBuf;
+        std::size_t limit = (i == 0) ? stdoutLimit : stderrLimit;
+        char buf[4096];
+        DWORD read = 0;
+        while (target.size() < limit) {
+            DWORD avail = 0;
+            if (!PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr)) break;
+            if (avail == 0) break;
+            DWORD toRead = (DWORD)std::min<std::size_t>(sizeof(buf), avail);
+            std::size_t space = limit - target.size();
+            if (toRead > space) toRead = (DWORD)space;
+            if (toRead == 0) { outputLimitHit = true; break; }
+            if (!ReadFile(h, buf, toRead, &read, nullptr) || read == 0) break;
+            target.append(buf, read);
+            if (static_cast<std::size_t>(read) < toRead) { outputLimitHit = true; break; }
+        }
+    }
+
+    DWORD exitCode = 0;
+    if (!GetExitCodeProcess(hProcess.h, &exitCode)) {
+        throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "GetExitCodeProcess failed");
+    }
+    if (exitCode == STILL_ACTIVE) {
+        // Process was not actually terminated; report internal error rather
+        // than exposing STILL_ACTIVE as a valid exit code.
+        throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "process still active");
+    }
+
+    result.stdout_bytes = to_bytes(stdoutBuf);
+    result.stderr_bytes = to_bytes(stderrBuf);
+    result.exit_code = (int)exitCode;
+    if (timedOut) result.stop_reason = ProcessStopReason::TimedOut;
+    else if (outputLimitHit) result.stop_reason = ProcessStopReason::OutputLimit;
+    else result.stop_reason = ProcessStopReason::Exited;
+    result.truncated = outputLimitHit;
+    return result;
+}
+
+} // namespace ogk::env
+

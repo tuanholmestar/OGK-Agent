@@ -48,6 +48,13 @@ private:
         const std::vector<std::filesystem::path>& executable_allowlist,
         const std::vector<std::string>& environment_variable_allowlist
     ) const;
+#elif defined(_WIN32)
+    [[nodiscard]] ProcessResult run_process_windows(
+        const ProcessRequest& request,
+        const std::filesystem::path& workspace_root,
+        const std::vector<std::filesystem::path>& executable_allowlist,
+        const std::vector<std::string>& environment_variable_allowlist
+    ) const;
 #endif
 
     struct Impl;
