@@ -232,6 +232,7 @@ ProcessResult NativeEnvironment::run_process_windows(
                 create_err, from_wide(exeWide).c_str());
         throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "CreateProcess failed");
     }
+    fprintf(stderr, "[OGK-DIAG] CreateProcessW ok, cmd=%s\n", from_wide(cmd).c_str());
     HandleGuard hThread, hProcess;
     hThread.h = pi.hThread;
     hProcess.h = pi.hProcess;
@@ -244,6 +245,7 @@ ProcessResult NativeEnvironment::run_process_windows(
         (void)err;
         throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "job assign");
     }
+    fprintf(stderr, "[OGK-DIAG] AssignProcessToJobObject ok\n");
 
     DeleteProcThreadAttributeList(attrList);
 
@@ -256,6 +258,7 @@ ProcessResult NativeEnvironment::run_process_windows(
         WaitForSingleObject(hProcess.h, 5000);
         throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "resume failed");
     }
+    fprintf(stderr, "[OGK-DIAG] ResumeThread ok\n");
 
     std::string stdoutBuf, stderrBuf;
     bool outputLimitHit = false;
