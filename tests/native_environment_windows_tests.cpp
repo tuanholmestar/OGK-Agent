@@ -80,6 +80,11 @@ void run_test(const std::string& name, const std::function<void()>& test)
         std::cerr << "[OGK-DIAG] FAIL " << name << ": " << error.what() << '\n';
         std::cout << "[  FAILED  ] " << name << ": " << error.what() << '\n';
     }
+    catch (...) {
+        ++failed_tests;
+        std::cerr << "[OGK-DIAG] FAIL " << name << ": unknown exception (non-std::exception)" << '\n';
+        std::cout << "[  FAILED  ] " << name << ": unknown exception (non-std::exception)" << '\n';
+    }
 }
 
 class TemporaryWorkspace {
