@@ -209,7 +209,10 @@ jobs:
 
       - name: Run tests
         shell: msys2 {0}
-        run: ctest --test-dir build --output-on-failure
+        run: |
+          export PATH="/ucrt64/bin:$PATH"
+          echo "/ucrt64/bin" >> $GITHUB_PATH
+          ctest --test-dir build --output-on-failure
 
       - name: Show mock server log on failure
         if: failure()
