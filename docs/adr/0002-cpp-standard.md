@@ -19,3 +19,11 @@ verified newer-language extension without changing that standard.
 
 Main project code and shared compiler settings target C++23. Use of C++26
 P2741R3 remains optional and separate from that project-wide setting.
+
+## Implementation evidence (WP7.4)
+
+Verified by the independent `ogk_cpp26_compile_test` target
+(`tests/cpp26/p2741_static_assert.cpp`, Clang 18 `-std=c++2c`,
+`__cpp_static_assert >= 202306L`) and a dedicated CI job; see
+[CPP Compliance](../cpp-compliance.md). The original decision above is
+unchanged: C++23 remains the framework standard.

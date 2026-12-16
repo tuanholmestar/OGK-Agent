@@ -147,8 +147,27 @@ This is distinct from Windows MSYS2 UCRT64 + GCC and is not a substitute for it.
 ## C++26 testing
 
 No C++26 target is part of the standard build. The project-wide standard remains
-C++23. Optional C++26 language-extension checks are performed independently
-(with Clang 18) and never change the main build.
+C++23. The C++26 feature P2741R3 (user-generated `static_assert` messages) is
+verified independently with a dedicated target that never links the framework
+library and never changes the C++23 setting:
+
+```sh
+cmake -S . -B build-cpp26 \
+  -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
+  -DBUILD_TESTING=ON -DOGK_BUILD_CPP26_TEST=ON -DOGK_REQUIRE_CPP26_TEST=ON
+cmake --build build-cpp26 --target ogk_cpp26_compile_test
+ctest --test-dir build-cpp26 -R ogk_cpp26_compile_test --output-on-failure
+```
+
+The same check can be compiled directly:
+
+```sh
+clang++-18 -std=c++2c -Wall -Wextra -Wpedantic -pedantic-errors \
+  -c tests/cpp26/p2741_static_assert.cpp -o p2741_static_assert.o
+```
+
+See [C++ standards compliance](docs/cpp-compliance.md) for the full
+C++17/C++20/C++23/C++26 feature inventory.
 
 ## Run tests
 
@@ -198,3 +217,4 @@ Windows.
 - [Phase 2 Handover](docs/phase-2-handover.md)
 - [Phase 5 Design](docs/phase-5-design.md)
 - [Phase 5 Handover](docs/phase-5-handover.md)
+- [C++ Standards Compliance](docs/cpp-compliance.md)

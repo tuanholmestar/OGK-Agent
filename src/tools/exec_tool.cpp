@@ -32,7 +32,7 @@ constexpr std::size_t kMaximumArgumentsTotalBytes = 64U * 1024U;
 
 [[nodiscard]] bool contains_nul(std::string_view text) noexcept
 {
-    return text.find('\0') != std::string_view::npos;
+    return text.contains('\0');
 }
 
 [[nodiscard]] ToolResult invalid_arguments(
