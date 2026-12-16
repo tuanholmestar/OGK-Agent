@@ -64,6 +64,7 @@ void check_environment_error(
 
 void run_test(const std::string& name, const std::function<void()>& test)
 {
+    std::cerr << "[OGK-DIAG] RUN " << name << '\n';
     std::cout << "[ RUN      ] " << name << '\n';
     try {
         test();
@@ -76,6 +77,7 @@ void run_test(const std::string& name, const std::function<void()>& test)
     }
     catch (const std::exception& error) {
         ++failed_tests;
+        std::cerr << "[OGK-DIAG] FAIL " << name << ": " << error.what() << '\n';
         std::cout << "[  FAILED  ] " << name << ": " << error.what() << '\n';
     }
 }
