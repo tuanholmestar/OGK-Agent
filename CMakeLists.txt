@@ -26,6 +26,15 @@ if(OGK_GIT_COMMIT)
     target_compile_definitions(ogk_agent_options INTERFACE OGK_GIT_COMMIT="${OGK_GIT_COMMIT}")
 endif()
 
+# Compiler-specific warning flags. GCC/Clang flags are never applied to MSVC
+# and vice versa. The options interface is linked PUBLIC below so every target
+# (library, tests, examples) receives a consistent warning set.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(ogk_agent_options INTERFACE -Wall -Wextra -Wpedantic)
+elseif(MSVC)
+    target_compile_options(ogk_agent_options INTERFACE /W4)
+endif()
+
 # JSON dependency
 find_package(nlohmann_json 3.11.3 CONFIG QUIET)
 
@@ -115,10 +124,10 @@ target_include_directories(ogk_agent
 target_link_libraries(ogk_agent
     PUBLIC
         nlohmann_json::nlohmann_json
+        ogk_agent_options
     PRIVATE
         CURL::libcurl
         SQLite::SQLite3
-        ogk_agent_options
 )
 
 if(WIN32)
@@ -380,13 +389,23 @@ if(BUILD_TESTING)
         )
         if(MINGW OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
             target_link_options(ogk_windows_helper PRIVATE -municode -static-libgcc -static-libstdc++)
-            # Copy required runtime DLLs next to the helper so Windows can find them
-            add_custom_command(TARGET ogk_windows_helper POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "C:/msys64/ucrt64/bin/libwinpthread-1.dll"
-                    $<TARGET_FILE_DIR:ogk_windows_helper>
-                COMMENT "Copying MSYS2 runtime DLLs next to helper executable"
-            )
+            # Locate the MSYS2 runtime DLL next to the C++ compiler instead of
+            # hardcoding an install path (works for any MSYS2/MinGW location).
+            # The required runtime dependency is still copied next to the helper.
+            get_filename_component(_ogk_runtime_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+            set(_ogk_winpthread_dll "${_ogk_runtime_bin}/libwinpthread-1.dll")
+            if(EXISTS "${_ogk_winpthread_dll}")
+                add_custom_command(TARGET ogk_windows_helper POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "${_ogk_winpthread_dll}"
+                        $<TARGET_FILE_DIR:ogk_windows_helper>
+                    COMMENT "Copying MSYS2 runtime DLL next to helper executable"
+                )
+            else()
+                message(WARNING
+                    "MSYS2 runtime DLL not found at ${_ogk_winpthread_dll}; "
+                    "ogk_windows_helper may fail to start with STATUS_DLL_NOT_FOUND")
+            endif()
         endif()
         add_dependencies(ogk_native_environment_windows_tests ogk_windows_helper)
         add_dependencies(ogk_exec_tool_tests ogk_windows_helper)
