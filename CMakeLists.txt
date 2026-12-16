@@ -378,8 +378,15 @@ if(BUILD_TESTING)
         add_executable(ogk_windows_helper
             tests/windows_helper.cpp
         )
-        if(MINGW)
-            target_link_options(ogk_windows_helper PRIVATE -municode)
+        if(MINGW OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            target_link_options(ogk_windows_helper PRIVATE -municode -static-libgcc -static-libstdc++)
+            # Copy required runtime DLLs next to the helper so Windows can find them
+            add_custom_command(TARGET ogk_windows_helper POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "C:/msys64/ucrt64/bin/libwinpthread-1.dll"
+                    $<TARGET_FILE_DIR:ogk_windows_helper>
+                COMMENT "Copying MSYS2 runtime DLLs next to helper executable"
+            )
         endif()
         add_dependencies(ogk_native_environment_windows_tests ogk_windows_helper)
         add_dependencies(ogk_exec_tool_tests ogk_windows_helper)

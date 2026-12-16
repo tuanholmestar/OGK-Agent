@@ -37,7 +37,9 @@ static std::wstring get_env_w(const wchar_t* name) {
 int wmain(int argc, wchar_t** argv) {
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
     HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
-    if (argc < 2) return 2;
+    if (argc < 2) {
+        return 2;
+    }
     std::wstring mode = argv[1];
     if (mode == L"echo-args") {
         for (int i = 2; i < argc; ++i) { write_utf8(out, to_utf8(argv[i]) + "\n"); }
@@ -64,6 +66,15 @@ int wmain(int argc, wchar_t** argv) {
         while (left > 0) { long c = left > 1024 ? 1024 : left; write_utf8(out, co.substr(0, c)); write_utf8(err, ce.substr(0, c)); left -= c; }
         return 0;
     }
+    static const std::string kUnicodePayload = "ti\u1EBFng Vi\u1EC7t \U0001F525";
+    if (mode == L"write-unicode-stdout") {
+        write_utf8(out, kUnicodePayload);
+        return 0;
+    }
+    if (mode == L"write-unicode-stderr") {
+        write_utf8(err, kUnicodePayload);
+        return 0;
+    }
     if (mode == L"sleep-sec" && argc >= 3) {
         long s = wcstol(argv[2], nullptr, 10);
         Sleep((DWORD)(s * 1000));
@@ -88,8 +99,7 @@ int wmain(int argc, wchar_t** argv) {
         STARTUPINFOW si{ sizeof(si) };
         PROCESS_INFORMATION pi{};
         if (!CreateProcessW(self, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return 3;
-        FILE* f = nullptr;
-        _wfopen_s(&f, argv[2], L"w");
+        FILE* f = _wfopen(argv[2], L"w");
         if (f) { fprintf(f, "%lu", pi.dwProcessId); fclose(f); }
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
@@ -106,12 +116,17 @@ int wmain(int argc, wchar_t** argv) {
         STARTUPINFOW si{ sizeof(si) };
         PROCESS_INFORMATION pi{};
         if (!CreateProcessW(self, cmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) return 3;
-        FILE* f = nullptr;
-        _wfopen_s(&f, argv[2], L"w");
+        FILE* f = _wfopen(argv[2], L"w");
         if (f) { fprintf(f, "%lu", pi.dwProcessId); fclose(f); }
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
         return 0; // root exits, child keeps running
+    }
+    if (mode == L"marker" && argc >= 3) {
+        // Creates a marker file so tests can verify the process was started.
+        FILE* f = _wfopen(argv[2], L"w");
+        if (f) { fprintf(f, "marker"); fclose(f); }
+        return 0;
     }
     return 2;
 }

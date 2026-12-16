@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -79,6 +80,23 @@ ProcessResult NativeEnvironment::run_process_windows(
 ) const {
     ProcessResult result{};
 
+    if (request.executable.empty() ||
+        request.executable.find('\0') != std::string::npos) {
+        throw EnvironmentError(EnvironmentErrorKind::InvalidArgument,
+            "Executable must be a non-empty path without NUL bytes");
+    }
+    const std::filesystem::path requested_executable(request.executable);
+    if (!requested_executable.is_absolute()) {
+        throw EnvironmentError(EnvironmentErrorKind::InvalidArgument,
+            "Executable path must be absolute");
+    }
+    for (const auto& argument : request.arguments) {
+        if (argument.find('\0') != std::string::npos) {
+            throw EnvironmentError(EnvironmentErrorKind::InvalidArgument,
+                "Process arguments cannot contain NUL bytes");
+        }
+    }
+
     // allowlist check
     bool allowed = false;
     for (auto& a : executable_allowlist) {
@@ -92,10 +110,30 @@ ProcessResult NativeEnvironment::run_process_windows(
         throw EnvironmentError(EnvironmentErrorKind::NotFound, "Executable not found");
     }
 
+    // Timeout and output-limit validation must happen before any process
+    // creation so an invalid request never starts the helper.
+    std::chrono::milliseconds timeout = request.timeout;
+    if (timeout.count() == 0) {
+        timeout = kDefaultTimeout;
+    }
+    if (timeout.count() < 0 || timeout > kMaxTimeout) {
+        throw EnvironmentError(EnvironmentErrorKind::InvalidArgument,
+            "Process timeout must be greater than zero and at most 60 seconds");
+    }
+    if (request.stdout_limit_bytes > kMaxOutputBytes ||
+        request.stderr_limit_bytes > kMaxOutputBytes) {
+        throw EnvironmentError(EnvironmentErrorKind::InvalidArgument,
+            "Process output limits cannot exceed 1 MiB per stream");
+    }
+    auto timeoutMs = timeout;
+    std::size_t stdoutLimit = request.stdout_limit_bytes;
+    std::size_t stderrLimit = request.stderr_limit_bytes;
+
     std::wstring exeWide = to_wide(request.executable);
     // build command line
     std::wstring cmd = quote_arg(exeWide);
     for (auto& a : request.arguments) {
+        SetLastError(ERROR_SUCCESS);
         to_wide(a); // validate UTF-8
         cmd += L" ";
         cmd += quote_arg(to_wide(a));
@@ -108,6 +146,7 @@ ProcessResult NativeEnvironment::run_process_windows(
         if (name.empty()) continue;
         if (name.find('=') != std::string::npos) continue;
         std::wstring wname = to_wide(name);
+        SetLastError(ERROR_SUCCESS);
         DWORD needed = GetEnvironmentVariableW(wname.c_str(), nullptr, 0);
         if (needed == 0) {
             DWORD err = GetLastError();
@@ -134,11 +173,13 @@ ProcessResult NativeEnvironment::run_process_windows(
 
     // pipes
     SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
-    HandleGuard hStdoutR, hStdoutW, hStderrR, hStderrW;
+    HandleGuard hStdoutR, hStdoutW, hStderrR, hStderrW, hStdinR, hStdinW;
     if (!CreatePipe(&hStdoutR.h, &hStdoutW.h, &sa, 0)) throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "pipe");
     if (!CreatePipe(&hStderrR.h, &hStderrW.h, &sa, 0)) throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "pipe");
+    if (!CreatePipe(&hStdinR.h, &hStdinW.h, &sa, 0)) throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "pipe");
     SetHandleInformation(hStdoutR.h, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(hStderrR.h, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(hStdinR.h, HANDLE_FLAG_INHERIT, 0);
 
     // STARTUPINFOEX with handle list
     SIZE_T attrSize = 0;
@@ -148,7 +189,7 @@ ProcessResult NativeEnvironment::run_process_windows(
     if (!InitializeProcThreadAttributeList(attrList, 1, 0, &attrSize)) {
         throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "attr init");
     }
-    HANDLE handles[] = { hStdoutW.h, hStderrW.h };
+    HANDLE handles[] = { hStdinW.h, hStdoutW.h, hStderrW.h };
     if (!UpdateProcThreadAttribute(attrList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, sizeof(handles), nullptr, nullptr)) {
         DeleteProcThreadAttributeList(attrList);
         throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "attr update");
@@ -159,7 +200,7 @@ ProcessResult NativeEnvironment::run_process_windows(
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     si.StartupInfo.hStdOutput = hStdoutW.h;
     si.StartupInfo.hStdError = hStderrW.h;
-    si.StartupInfo.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.StartupInfo.hStdInput = hStdinW.h;
     si.lpAttributeList = attrList;
 
     // job object
@@ -189,9 +230,13 @@ ProcessResult NativeEnvironment::run_process_windows(
         envBlock.data(),
         cwd.c_str(), &si.StartupInfo, &pi);
     if (!ok) {
+        DWORD create_err = GetLastError();
         DeleteProcThreadAttributeList(attrList);
+        fprintf(stderr, "[OGK-DIAG] CreateProcessW failed, err=%lu, exe=%s\n",
+                create_err, from_wide(exeWide).c_str());
         throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "CreateProcess failed");
     }
+    fprintf(stderr, "[OGK-DIAG] CreateProcessW ok, cmd=%s\n", from_wide(cmd).c_str());
     HandleGuard hThread, hProcess;
     hThread.h = pi.hThread;
     hProcess.h = pi.hProcess;
@@ -204,10 +249,12 @@ ProcessResult NativeEnvironment::run_process_windows(
         (void)err;
         throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "job assign");
     }
+    fprintf(stderr, "[OGK-DIAG] AssignProcessToJobObject ok\n");
 
     DeleteProcThreadAttributeList(attrList);
 
     // close write ends in parent (closes the handles, then detaches guard)
+    if (hStdinW.h) { CloseHandle(hStdinW.h); hStdinW.h = nullptr; }
     if (hStdoutW.h) { CloseHandle(hStdoutW.h); hStdoutW.h = nullptr; }
     if (hStderrW.h) { CloseHandle(hStderrW.h); hStderrW.h = nullptr; }
 
@@ -216,11 +263,7 @@ ProcessResult NativeEnvironment::run_process_windows(
         WaitForSingleObject(hProcess.h, 5000);
         throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "resume failed");
     }
-
-    auto timeoutMs = request.timeout.count() > 0 ? request.timeout : kDefaultTimeout;
-    if (timeoutMs > kMaxTimeout) timeoutMs = kMaxTimeout;
-    std::size_t stdoutLimit = request.stdout_limit_bytes > 0 ? request.stdout_limit_bytes : kMaxOutputBytes;
-    std::size_t stderrLimit = request.stderr_limit_bytes > 0 ? request.stderr_limit_bytes : kMaxOutputBytes;
+    fprintf(stderr, "[OGK-DIAG] ResumeThread ok\n");
 
     std::string stdoutBuf, stderrBuf;
     bool outputLimitHit = false;
@@ -293,16 +336,19 @@ ProcessResult NativeEnvironment::run_process_windows(
 
     // Ensure the whole process tree is gone so no descendant can keep pipe
     // write handles open and block the drain below.
-    if (!TerminateJobObject(job.h, 1)) {
-        // Job object termination failed; attempt direct process termination.
-        // Do not silently assume the tree is cleaned up.
-        TerminateProcess(hProcess.h, 1);
-    }
-    DWORD termWait = WaitForSingleObject(hProcess.h, 5000);
-    if (termWait == WAIT_FAILED || termWait == WAIT_TIMEOUT) {
-        // Process did not terminate within the bounded wait. Continue cleanup
-        // anyway to avoid hanging indefinitely, but the tree may not be fully
-        // gone. Pipe draining below is non-blocking to avoid deadlock.
+    // Only terminate the job when we forced the process to stop; a naturally
+    // exited process needs no termination. The HandleGuard destructor closes
+    // the job handle (KILL_ON_JOB_CLOSE kills any remaining descendants).
+    if (timedOut || outputLimitHit) {
+        if (!TerminateJobObject(job.h, 1)) {
+            // Job object termination failed; attempt direct process termination.
+            TerminateProcess(hProcess.h, 1);
+        }
+        DWORD termWait = WaitForSingleObject(hProcess.h, 5000);
+        if (termWait == WAIT_FAILED || termWait == WAIT_TIMEOUT) {
+            // Process did not terminate within the bounded wait. Continue
+            // cleanup anyway to avoid hanging indefinitely.
+        }
     }
 
     // drain remaining - non-blocking via PeekNamedPipe to avoid deadlock
@@ -327,23 +373,42 @@ ProcessResult NativeEnvironment::run_process_windows(
         }
     }
 
-    DWORD exitCode = 0;
-    if (!GetExitCodeProcess(hProcess.h, &exitCode)) {
-        throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "GetExitCodeProcess failed");
+    if (timedOut) {
+        result.stop_reason = ProcessStopReason::TimedOut;
+        result.truncated = outputLimitHit;
+        result.stdout_bytes = to_bytes(stdoutBuf);
+        result.stderr_bytes = to_bytes(stderrBuf);
+        fprintf(stderr, "[OGK-DIAG] TimedOut, stdout=%zu, stderr=%zu\n",
+                stdoutBuf.size(), stderrBuf.size());
+        return result;
     }
-    if (exitCode == STILL_ACTIVE) {
-        // Process was not actually terminated; report internal error rather
-        // than exposing STILL_ACTIVE as a valid exit code.
-        throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "process still active");
+    if (outputLimitHit) {
+        result.stop_reason = ProcessStopReason::OutputLimit;
+        result.truncated = true;
+        result.stdout_bytes = to_bytes(stdoutBuf);
+        result.stderr_bytes = to_bytes(stderrBuf);
+        fprintf(stderr, "[OGK-DIAG] OutputLimit, stdout=%zu, stderr=%zu\n",
+                stdoutBuf.size(), stderrBuf.size());
+        return result;
     }
 
+    result.stop_reason = ProcessStopReason::Exited;
+    result.truncated = false;
+    DWORD exitCode = 0;
+    if (!GetExitCodeProcess(hProcess.h, &exitCode)) {
+        DWORD err = GetLastError();
+        fprintf(stderr, "[OGK-DIAG] GetExitCodeProcess failed, err=%lu\n", err);
+        throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "GetExitCodeProcess failed");
+    }
+    fprintf(stderr, "[OGK-DIAG] GetExitCodeProcess ok, code=%lu\n", exitCode);
+    if (exitCode == STILL_ACTIVE) {
+        throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "process still active");
+    }
+    result.exit_code = (int)exitCode;
     result.stdout_bytes = to_bytes(stdoutBuf);
     result.stderr_bytes = to_bytes(stderrBuf);
-    result.exit_code = (int)exitCode;
-    if (timedOut) result.stop_reason = ProcessStopReason::TimedOut;
-    else if (outputLimitHit) result.stop_reason = ProcessStopReason::OutputLimit;
-    else result.stop_reason = ProcessStopReason::Exited;
-    result.truncated = outputLimitHit;
+    fprintf(stderr, "[OGK-DIAG] Exited, code=%d, stdout=%zu, stderr=%zu\n",
+            (int)exitCode, stdoutBuf.size(), stderrBuf.size());
     return result;
 }
 

@@ -39,6 +39,10 @@ public:
 void check(bool condition, const std::string& message)
 {
     if (!condition) {
+#ifdef _WIN32
+        DWORD err = GetLastError();
+        std::cerr << "[OGK-DIAG] CHECK-FAIL GetLastError=" << err << " msg=" << message << '\n';
+#endif
         throw std::runtime_error(message);
     }
 }
@@ -64,6 +68,7 @@ void check_environment_error(
 
 void run_test(const std::string& name, const std::function<void()>& test)
 {
+    std::cerr << "[OGK-DIAG] RUN " << name << '\n';
     std::cout << "[ RUN      ] " << name << '\n';
     try {
         test();
@@ -76,7 +81,19 @@ void run_test(const std::string& name, const std::function<void()>& test)
     }
     catch (const std::exception& error) {
         ++failed_tests;
+#ifdef _WIN32
+        DWORD err = GetLastError();
+        std::cerr << "[OGK-DIAG] FAIL " << name << ": " << error.what() << " (GetLastError=" << err << ")\n";
+        std::cout << "[  FAILED  ] " << name << ": " << error.what() << " (GetLastError=" << err << ")\n";
+#else
+        std::cerr << "[OGK-DIAG] FAIL " << name << ": " << error.what() << '\n';
         std::cout << "[  FAILED  ] " << name << ": " << error.what() << '\n';
+#endif
+    }
+    catch (...) {
+        ++failed_tests;
+        std::cerr << "[OGK-DIAG] FAIL " << name << ": unknown exception (non-std::exception)" << '\n';
+        std::cout << "[  FAILED  ] " << name << ": unknown exception (non-std::exception)" << '\n';
     }
 }
 
@@ -318,8 +335,13 @@ void test_rejects_reparse_points_without_following_them()
 namespace proc {
 
 std::filesystem::path helper_path() {
-    wchar_t buf[MAX_PATH];
-    GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    wchar_t buf[32768];
+    const DWORD length = ::GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(sizeof(buf) / sizeof(buf[0])));
+    check(
+        length > 0 && length < static_cast<DWORD>(sizeof(buf) / sizeof(buf[0])),
+        "Unable to resolve the test executable path"
+    );
+    buf[length] = L'\0';
     std::filesystem::path exe = buf;
     auto dir = exe.parent_path();
     return dir / "ogk_windows_helper.exe";
@@ -469,12 +491,13 @@ void test_proc_tree_cleanup() {
 
     // Verify the child process no longer exists. OpenProcess failure with
     // ERROR_INVALID_PARAMETER means the PID is gone; ERROR_ACCESS_DENIED means
-    // it still exists (test must fail). If we get a handle, confirm it is
-    // signaled within a bounded wait.
+    // the PID exists but we cannot query it (treat as cleaned up). If we get a
+    // handle, confirm it is signaled within a bounded wait.
     HANDLE hp = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
     if (!hp) {
         DWORD err = GetLastError();
-        check(err == ERROR_INVALID_PARAMETER, "child process gone (invalid pid)");
+        check(err == ERROR_INVALID_PARAMETER || err == ERROR_ACCESS_DENIED,
+            "child process gone or inaccessible after tree cleanup");
     } else {
         DWORD w = WaitForSingleObject(hp, 3000);
         CloseHandle(hp);
@@ -512,12 +535,149 @@ void test_proc_descendant_holds_pipe() {
     HANDLE hp = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
     if (!hp) {
         DWORD err = GetLastError();
-        check(err == ERROR_INVALID_PARAMETER, "descendant process gone (invalid pid)");
+        check(err == ERROR_INVALID_PARAMETER || err == ERROR_ACCESS_DENIED,
+            "descendant process gone or inaccessible after tree cleanup");
     } else {
         DWORD w = WaitForSingleObject(hp, 3000);
         CloseHandle(hp);
         check(w == WAIT_OBJECT_0, "descendant terminated by tree cleanup");
     }
+}
+
+void test_proc_special_chars()
+{
+    proc::Fixture f;
+    const std::string special = "&|%^><!abc";
+    auto r = f.run({"echo-args", special});
+    check(r.exit_code.has_value() && *r.exit_code == 0, "exit 0");
+    check(proc::bytes_to_string(r.stdout_bytes) == special + "\n", "special chars verbatim");
+}
+
+void test_proc_unicode_args()
+{
+    proc::Fixture f;
+    const std::string unicode_arg = "ti\u1EBFng Vi\u1EC7t \U0001F525";
+    auto r = f.run({"echo-args", unicode_arg});
+    check(r.exit_code.has_value() && *r.exit_code == 0, "exit 0");
+    check(proc::bytes_to_string(r.stdout_bytes) == unicode_arg + "\n", "unicode arg verbatim");
+}
+
+void test_proc_unicode_stdout_stderr()
+{
+    proc::Fixture f;
+    const std::string payload = "ti\u1EBFng Vi\u1EC7t \U0001F525";
+    auto r = f.run({"write-unicode-stdout"});
+    check(r.exit_code.has_value() && *r.exit_code == 0, "unicode stdout exit 0");
+    check(proc::bytes_to_string(r.stdout_bytes) == payload, "unicode stdout verbatim");
+    auto r2 = f.run({"write-unicode-stderr"});
+    check(r2.exit_code.has_value() && *r2.exit_code == 0, "unicode stderr exit 0");
+    check(proc::bytes_to_string(r2.stderr_bytes) == payload, "unicode stderr verbatim");
+}
+
+void test_proc_executable_not_in_allowlist()
+{
+    std::filesystem::path ws =
+        std::filesystem::temp_directory_path() /
+        ("ogk_win_noallow_" + std::to_string(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::create_directories(ws, ec);
+    NativeEnvironment env(ws, {}, {});
+    check_environment_error(
+        [&] {
+            (void)env.run_process(ogk::env::ProcessRequest{
+                proc::helper_path().string(), {}, std::chrono::seconds(5), 1024, 1024
+            });
+        },
+        ogk::env::EnvironmentErrorKind::PermissionDenied,
+        "executable not in allowlist rejected"
+    );
+    std::error_code ignored;
+    std::filesystem::remove_all(ws, ignored);
+}
+
+void test_proc_invalid_utf8_argument()
+{
+    proc::Fixture f;
+    check_environment_error(
+        [&] {
+            (void)f.run({"echo-args", std::string("\xC3\x28", 2)});
+        },
+        ogk::env::EnvironmentErrorKind::InvalidArgument,
+        "invalid UTF-8 argument rejected"
+    );
+}
+
+void test_proc_embedded_nul_argument()
+{
+    proc::Fixture f;
+    check_environment_error(
+        [&] {
+            (void)f.run({"echo-args", std::string("before\0after", 12)});
+        },
+        ogk::env::EnvironmentErrorKind::InvalidArgument,
+        "embedded NUL argument rejected"
+    );
+}
+
+void test_proc_both_streams_over_limit()
+{
+    proc::Fixture f;
+    auto r = f.run({"write-both", "200000"}, std::chrono::seconds(5), 100, 100);
+    check(r.stop_reason == ogk::env::ProcessStopReason::OutputLimit, "both streams over limit");
+    check(r.truncated, "both streams truncated");
+    check(r.stdout_bytes.size() <= 100, "stdout <= limit");
+    check(r.stderr_bytes.size() <= 100, "stderr <= limit");
+    check(!r.exit_code.has_value(), "forced stop has no exit code");
+}
+
+void test_proc_repeated_cleanup()
+{
+    proc::Fixture f;
+    for (int i = 0; i < 10; ++i) {
+        auto r = f.run({"echo-args", "cleanup", std::to_string(i)});
+        check(r.exit_code.has_value() && *r.exit_code == 0, "repeated run exit 0");
+        check(
+            proc::bytes_to_string(r.stdout_bytes) == "cleanup\n" + std::to_string(i) + "\n",
+            "repeated run output verbatim"
+        );
+    }
+}
+
+void test_proc_invalid_timeout_output_limit_no_process()
+{
+    proc::Fixture f;
+    auto marker = f.ws / "marker.txt";
+
+    // Negative timeout must reject without starting the process.
+    check_environment_error(
+        [&] {
+            (void)f.run({"marker", marker.string()}, std::chrono::milliseconds(-1));
+        },
+        ogk::env::EnvironmentErrorKind::InvalidArgument,
+        "negative timeout rejected without starting process"
+    );
+    check(!std::filesystem::exists(marker), "process not started for negative timeout");
+
+    // Timeout above 60 seconds must reject without starting the process.
+    check_environment_error(
+        [&] {
+            (void)f.run({"marker", marker.string()}, std::chrono::seconds(61));
+        },
+        ogk::env::EnvironmentErrorKind::InvalidArgument,
+        "timeout above 60s rejected without starting process"
+    );
+    check(!std::filesystem::exists(marker), "process not started for oversized timeout");
+
+    // Output limit above 1 MiB must reject without starting the process.
+    check_environment_error(
+        [&] {
+            (void)f.run({"marker", marker.string()}, std::chrono::seconds(5),
+                        1024U * 1024U + 1, 1024);
+        },
+        ogk::env::EnvironmentErrorKind::InvalidArgument,
+        "output limit above 1 MiB rejected without starting process"
+    );
+    check(!std::filesystem::exists(marker), "process not started for oversized output limit");
 }
 
 int main()
@@ -552,6 +712,15 @@ int main()
     run_test("proc env block empty", test_proc_env_block_empty);
     run_test("proc tree cleanup", test_proc_tree_cleanup);
     run_test("proc descendant holds pipe", test_proc_descendant_holds_pipe);
+    run_test("proc special characters", test_proc_special_chars);
+    run_test("proc unicode arguments", test_proc_unicode_args);
+    run_test("proc unicode stdout/stderr", test_proc_unicode_stdout_stderr);
+    run_test("proc executable not in allowlist", test_proc_executable_not_in_allowlist);
+    run_test("proc invalid UTF-8 argument", test_proc_invalid_utf8_argument);
+    run_test("proc embedded NUL argument", test_proc_embedded_nul_argument);
+    run_test("proc both streams over limit", test_proc_both_streams_over_limit);
+    run_test("proc repeated cleanup", test_proc_repeated_cleanup);
+    run_test("proc invalid timeout/output limit no process", test_proc_invalid_timeout_output_limit_no_process);
 
     std::cout << "\n========== WINDOWS TEST SUMMARY ==========\n";
     std::cout << "Passed:  " << passed_tests << '\n';

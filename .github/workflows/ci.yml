@@ -139,3 +139,90 @@ jobs:
             $pidToKill = Get-Content mock_server.pid
             Stop-Process -Id $pidToKill -Force -ErrorAction SilentlyContinue
           }
+
+  build-and-test-windows-msys2:
+    name: Build and test (Windows MSYS2 UCRT64 + GCC)
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up MSYS2 UCRT64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: ucrt64
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-curl
+            mingw-w64-ucrt-x86_64-sqlite3
+            mingw-w64-ucrt-x86_64-nlohmann-json
+            python
+            git
+          release: false
+          update: true
+
+      - name: Show toolchain versions
+        shell: msys2 {0}
+        run: |
+          gcc --version
+          g++ --version
+          cmake --version
+          ninja --version
+          python --version
+          sqlite3 --version
+
+      - name: Configure
+        shell: msys2 {0}
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DBUILD_TESTING=ON \
+            -DOGK_BUILD_EXAMPLES=ON
+
+      - name: Build
+        shell: msys2 {0}
+        run: cmake --build build --parallel 2
+
+      - name: Start mock Ollama server
+        shell: msys2 {0}
+        run: |
+          python tests/mock_server.py > mock_server.log 2>&1 &
+          SERVER_PID=$!
+          echo "$SERVER_PID" > mock_server.pid
+          python - <<'PY'
+          import socket, time
+          deadline = time.time() + 30
+          while time.time() < deadline:
+              try:
+                  with socket.create_connection(("127.0.0.1", 8000), timeout=1):
+                      print("Mock server is ready.")
+                      break
+              except OSError:
+                  time.sleep(0.5)
+          else:
+              raise SystemExit("Mock server did not start within 30 seconds.")
+          PY
+
+      - name: Run tests
+        shell: msys2 {0}
+        run: |
+          export PATH="/ucrt64/bin:$PATH"
+          echo "/ucrt64/bin" >> $GITHUB_PATH
+          ctest --test-dir build --output-on-failure
+
+      - name: Show mock server log on failure
+        if: failure()
+        shell: msys2 {0}
+        run: cat mock_server.log || true
+
+      - name: Stop mock Ollama server
+        if: always()
+        shell: msys2 {0}
+        run: |
+          if [ -f mock_server.pid ]; then
+            kill "$(cat mock_server.pid)" 2>/dev/null || true
+          fi
