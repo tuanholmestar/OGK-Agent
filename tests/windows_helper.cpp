@@ -99,8 +99,7 @@ int wmain(int argc, wchar_t** argv) {
         STARTUPINFOW si{ sizeof(si) };
         PROCESS_INFORMATION pi{};
         if (!CreateProcessW(self, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return 3;
-        FILE* f = nullptr;
-        _wfopen_s(&f, argv[2], L"w");
+        FILE* f = _wfopen(argv[2], L"w");
         if (f) { fprintf(f, "%lu", pi.dwProcessId); fclose(f); }
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
@@ -117,8 +116,7 @@ int wmain(int argc, wchar_t** argv) {
         STARTUPINFOW si{ sizeof(si) };
         PROCESS_INFORMATION pi{};
         if (!CreateProcessW(self, cmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) return 3;
-        FILE* f = nullptr;
-        _wfopen_s(&f, argv[2], L"w");
+        FILE* f = _wfopen(argv[2], L"w");
         if (f) { fprintf(f, "%lu", pi.dwProcessId); fclose(f); }
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
@@ -126,8 +124,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (mode == L"marker" && argc >= 3) {
         // Creates a marker file so tests can verify the process was started.
-        FILE* f = nullptr;
-        _wfopen_s(&f, argv[2], L"w");
+        FILE* f = _wfopen(argv[2], L"w");
         if (f) { fprintf(f, "marker"); fclose(f); }
         return 0;
     }
