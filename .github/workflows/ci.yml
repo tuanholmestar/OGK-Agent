@@ -11,10 +11,10 @@ permissions:
   contents: read
 
 jobs:
-  build-and-test:
-    name: Build and test (Ubuntu)
+  build-and-test-ubuntu:
+    name: Build and test (Ubuntu 24.04)
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -32,7 +32,21 @@ jobs:
             libssl-dev \
             python3
 
-      - name: Configure
+      - name: Report toolchain and dependency versions
+        run: |
+          echo "=== Compiler ==="
+          gcc --version | head -1
+          g++ --version | head -1
+          echo "=== Build tools ==="
+          cmake --version | head -1
+          echo "=== Dependencies ==="
+          python3 --version
+          curl --version | head -1
+          sqlite3 --version
+          dpkg-query -W -f='${Package} ${Version}\n' \
+            libcurl4-openssl-dev libsqlite3-dev nlohmann-json3-dev 2>/dev/null || true
+
+      - name: Configure CMake
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DOGK_BUILD_EXAMPLES=ON
 
       - name: Build
@@ -44,8 +58,6 @@ jobs:
           python3 tests/mock_server.py > mock_server.log 2>&1 &
           SERVER_PID=$!
           echo "$SERVER_PID" > mock_server.pid
-
-          # Wait until the mock server is listening on 127.0.0.1:8000.
           python3 - <<'PY'
           import socket
           import time
@@ -62,12 +74,27 @@ jobs:
               raise SystemExit("Mock server did not start within 30 seconds.")
           PY
 
-      - name: Run unit and integration tests
-        run: ctest --test-dir build --output-on-failure
+      - name: Run CTest suite
+        id: run-tests
+        shell: bash
+        run: |
+          set -o pipefail
+          ctest --test-dir build --output-on-failure --output-junit ctest_results.xml | tee ctest_output.log
 
       - name: Show mock server log on failure
         if: failure()
         run: cat mock_server.log || true
+
+      - name: Upload test results and artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-test-results
+          path: |
+            ctest_results.xml
+            ctest_output.log
+            mock_server.log
+          retention-days: 30
 
       - name: Stop mock Ollama server
         if: always()
@@ -76,9 +103,10 @@ jobs:
           if [ -f mock_server.pid ]; then
             kill "$(cat mock_server.pid)" 2>/dev/null || true
           fi
+          pkill -f "tests/mock_server.py" 2>/dev/null || true
 
-  build-and-test-windows:
-    name: Build and test (Windows)
+  build-and-test-windows-msvc:
+    name: Build and test (Windows MSVC + vcpkg)
     runs-on: windows-latest
     timeout-minutes: 30
 
@@ -143,7 +171,7 @@ jobs:
   build-and-test-windows-msys2:
     name: Build and test (Windows MSYS2 UCRT64 + GCC)
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
 
     steps:
       - name: Checkout repository
@@ -165,17 +193,25 @@ jobs:
           release: false
           update: true
 
-      - name: Show toolchain versions
+      - name: Report toolchain and dependency versions
         shell: msys2 {0}
         run: |
-          gcc --version
-          g++ --version
-          cmake --version
+          echo "=== Compiler ==="
+          gcc --version | head -1
+          g++ --version | head -1
+          echo "=== Build tools ==="
+          cmake --version | head -1
           ninja --version
+          echo "=== Dependencies ==="
           python --version
+          curl-config --version 2>/dev/null || true
           sqlite3 --version
+          pacman -Q mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake \
+            mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-curl \
+            mingw-w64-ucrt-x86_64-sqlite3 mingw-w64-ucrt-x86_64-nlohmann-json python git \
+            || true
 
-      - name: Configure
+      - name: Configure CMake
         shell: msys2 {0}
         run: |
           cmake -S . -B build -G Ninja \
@@ -194,7 +230,9 @@ jobs:
           SERVER_PID=$!
           echo "$SERVER_PID" > mock_server.pid
           python - <<'PY'
-          import socket, time
+          import socket
+          import time
+
           deadline = time.time() + 30
           while time.time() < deadline:
               try:
@@ -207,22 +245,35 @@ jobs:
               raise SystemExit("Mock server did not start within 30 seconds.")
           PY
 
-      - name: Run tests
+      - name: Run CTest suite
+        id: run-tests
         shell: msys2 {0}
         run: |
           export PATH="/ucrt64/bin:$PATH"
-          echo "/ucrt64/bin" >> $GITHUB_PATH
-          ctest --test-dir build --output-on-failure
+          set -o pipefail
+          ctest --test-dir build --output-on-failure --output-junit ctest_results.xml | tee ctest_output.log
 
       - name: Show mock server log on failure
         if: failure()
         shell: msys2 {0}
         run: cat mock_server.log || true
 
-      - name: Stop mock Ollama server
+      - name: Upload test results and artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: msys2-test-results
+          path: |
+            ctest_results.xml
+            ctest_output.log
+            mock_server.log
+          retention-days: 30
+
+      - name: Stop mock server and child processes
         if: always()
         shell: msys2 {0}
         run: |
           if [ -f mock_server.pid ]; then
             kill "$(cat mock_server.pid)" 2>/dev/null || true
           fi
+          pkill -f "tests/mock_server.py" 2>/dev/null || true

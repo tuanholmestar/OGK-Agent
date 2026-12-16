@@ -53,21 +53,43 @@ Optional benchmark example: build with `-DOGK_BUILD_EXAMPLES=ON` and run
 ## Requirements
 
 - CMake 3.20 or newer
-- C++23-compatible compiler
-- libcurl
+- C++23-compatible compiler (GCC, Clang, or MSVC)
+- libcurl (development headers)
+- SQLite3 (development headers)
 - nlohmann/json 3.11.3 or newer
 - Python 3 for the integration-test mock server
 
 The project uses C++23 as its main C++ standard.
 C++26 P2741R3 is an optional extension verified independently with Clang 18;
-it does not change the project-wide standard.
+it does not change the project-wide standard. See
+[C++26 testing](#c26-testing) below.
 
-## Build
+## Supported platforms
 
-Configure the project:
+- Ubuntu 24.04 + GCC (primary Linux platform)
+- Windows + MSYS2 UCRT64 + GCC (primary Windows platform)
+- Windows + MSVC + vcpkg (additional validation, preserved in CI)
+
+## Build — Ubuntu 24.04
+
+Install dependencies:
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends \
+  build-essential \
+  cmake \
+  libcurl4-openssl-dev \
+  libsqlite3-dev \
+  nlohmann-json3-dev \
+  libssl-dev \
+  python3
+```
+
+Configure (Debug):
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DOGK_BUILD_EXAMPLES=ON
 ```
 
 Build:
@@ -76,11 +98,72 @@ Build:
 cmake --build build --parallel
 ```
 
-## Run tests
+## Build — Windows MSYS2 UCRT64 + GCC
 
-CTest starts and stops the local mock Ollama server automatically:
+Prerequisite: install [MSYS2](https://www.msys2.org/), then open the
+**UCRT64** environment (`ucrt64` shell). Install required packages:
 
 ```sh
+pacman -S mingw-w64-ucrt-x86_64-gcc \
+          mingw-w64-ucrt-x86_64-cmake \
+          mingw-w64-ucrt-x86_64-ninja \
+          mingw-w64-ucrt-x86_64-curl \
+          mingw-w64-ucrt-x86_64-sqlite3 \
+          mingw-w64-ucrt-x86_64-nlohmann-json \
+          python git
+```
+
+Configure (Debug) using the Ninja generator:
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DOGK_BUILD_EXAMPLES=ON
+```
+
+Build:
+
+```sh
+cmake --build build --parallel
+```
+
+Ensure `/ucrt64/bin` is on `PATH` when running the built executables and tests,
+so the MSYS2 runtime and dependency DLLs (libcurl, SQLite, libwinpthread) are
+discoverable. Linking alone does not prove an executable can run.
+
+## Build — Windows MSVC + vcpkg
+
+Additional validation platform. From a developer PowerShell with vcpkg
+available:
+
+```powershell
+vcpkg install curl sqlite3 nlohmann-json --triplet x64-windows
+cmake -S . -B build -DBUILD_TESTING=ON -DOGK_BUILD_EXAMPLES=ON `
+  -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+  -DVCPKG_TARGET_TRIPLET=x64-windows
+cmake --build build --config Debug --parallel
+```
+
+This is distinct from Windows MSYS2 UCRT64 + GCC and is not a substitute for it.
+
+## C++26 testing
+
+No C++26 target is part of the standard build. The project-wide standard remains
+C++23. Optional C++26 language-extension checks are performed independently
+(with Clang 18) and never change the main build.
+
+## Run tests
+
+CTest starts and stops the local mock Ollama server automatically for the
+integration tests:
+
+```sh
+ctest --test-dir build --output-on-failure
+```
+
+On Windows MSYS2 UCRT64, make sure `/ucrt64/bin` is on `PATH` before running
+ctest so dependency DLLs are found:
+
+```sh
+export PATH="/ucrt64/bin:$PATH"
 ctest --test-dir build --output-on-failure
 ```
 
@@ -89,16 +172,24 @@ The test suite contains:
 - `ogk_unit_tests`
 - `ogk_agent_loop_tests`
 - `ogk_loop_detector_tests`
+- `ogk_exec_tool_tests`
 - `ogk_harness_tests`
 - `ogk_comparison_tests`
-- `ogk_compare_cli_tests` (when examples are built)
 - `ogk_history_tests`
-- `ogk_history_cli_tests` (when examples are built)
 - `ogk_memory_store_tests`
 - `ogk_integration_tests`
+- `ogk_harness_integration_tests`
+- `ogk_compare_cli_tests` (when examples are built)
+- `ogk_history_cli_tests` (when examples are built)
+- `ogk_native_environment_linux_tests` (Linux only)
+- `ogk_native_environment_windows_tests` (Windows only)
 
 The integration tests use a mock HTTP server. They do not require a running
 Ollama model. Python 3 is required to run the integration-test server.
+
+Platform-specific tests are not skipped or removed: the Linux NativeEnvironment
+test runs only on Linux, and the Windows NativeEnvironment test runs only on
+Windows.
 
 ## Documentation
 
