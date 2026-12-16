@@ -379,7 +379,7 @@ if(BUILD_TESTING)
             tests/windows_helper.cpp
         )
         if(MINGW OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-            target_link_options(ogk_windows_helper PRIVATE -municode -static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic)
+            target_link_options(ogk_windows_helper PRIVATE -municode -static-libgcc -static-libstdc++ -static-libwinpthread -static)
         endif()
         add_dependencies(ogk_native_environment_windows_tests ogk_windows_helper)
         add_dependencies(ogk_exec_tool_tests ogk_windows_helper)
