@@ -396,8 +396,11 @@ ProcessResult NativeEnvironment::run_process_windows(
     result.truncated = false;
     DWORD exitCode = 0;
     if (!GetExitCodeProcess(hProcess.h, &exitCode)) {
+        DWORD err = GetLastError();
+        fprintf(stderr, "[OGK-DIAG] GetExitCodeProcess failed, err=%lu\n", err);
         throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "GetExitCodeProcess failed");
     }
+    fprintf(stderr, "[OGK-DIAG] GetExitCodeProcess ok, code=%lu\n", exitCode);
     if (exitCode == STILL_ACTIVE) {
         throw EnvironmentError(EnvironmentErrorKind::ExecutionFailed, "process still active");
     }

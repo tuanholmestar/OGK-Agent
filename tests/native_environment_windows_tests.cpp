@@ -39,6 +39,10 @@ public:
 void check(bool condition, const std::string& message)
 {
     if (!condition) {
+#ifdef _WIN32
+        DWORD err = GetLastError();
+        std::cerr << "[OGK-DIAG] CHECK-FAIL GetLastError=" << err << " msg=" << message << '\n';
+#endif
         throw std::runtime_error(message);
     }
 }
@@ -77,8 +81,14 @@ void run_test(const std::string& name, const std::function<void()>& test)
     }
     catch (const std::exception& error) {
         ++failed_tests;
+#ifdef _WIN32
+        DWORD err = GetLastError();
+        std::cerr << "[OGK-DIAG] FAIL " << name << ": " << error.what() << " (GetLastError=" << err << ")\n";
+        std::cout << "[  FAILED  ] " << name << ": " << error.what() << " (GetLastError=" << err << ")\n";
+#else
         std::cerr << "[OGK-DIAG] FAIL " << name << ": " << error.what() << '\n';
         std::cout << "[  FAILED  ] " << name << ": " << error.what() << '\n';
+#endif
     }
     catch (...) {
         ++failed_tests;
