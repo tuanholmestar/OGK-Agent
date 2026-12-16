@@ -9,7 +9,7 @@ standard. See [ADR 0002](adr/0002-cpp-standard.md).
 
 | Standard | Minimum required | Verified features in this document |
 |----------|------------------|------------------------------------|
-| C++17    | 4                | 7                                  |
+| C++17    | 4                | 6                                  |
 | C++20    | 2                | 3                                  |
 | C++23    | 2                | 2                                  |
 | C++26    | 1                | 1                                  |
@@ -28,7 +28,7 @@ version.
 | C++17 | `if constexpr` | `src/llm/ollama_client.cpp` | 102 | `if constexpr (std::is_same_v<T, TextContent>)` | Compile-time branch inside the `std::visit` handler |
 | C++17 | `std::filesystem` | `src/harness/trajectory.cpp` | 188 | `std::filesystem::create_directories(output_directory, ec);` | Creates trajectory output directories |
 | C++17 | Structured bindings | `src/tools/tool_registry.cpp` | 45 | `for (const auto& [name, registered_tool] : tools_)` | Iterates registry entries in `get_definitions()` |
-| C++17 | `std::unique_ptr` | `include/ogk/tools/tool_registry.hpp` | 36 | `std::unique_ptr<Tool> tool;` (in `RegisteredTool`) | Exclusive Tool ownership in `ToolRegistry` |
+| C++11 (instructor-required) | `std::unique_ptr` | `include/ogk/tools/tool_registry.hpp` | 36 | `std::unique_ptr<Tool> tool;` (in `RegisteredTool`) | Exclusive Tool ownership in `ToolRegistry`; required by assignment |
 | C++20 | `std::span` | `src/tools/vision_analyze_tool.cpp` | 24 | `using ByteSpan = std::span<const std::byte>;` | Non-owning byte views for image-format sniffing/CRC |
 | C++20 | `std::string_view::starts_with` | `src/skills/skill_front_matter_parser.cpp` | 131 | `if (entry.starts_with("-"))` on a `std::string_view` | Detects YAML list items in skill front matter |
 | C++20 | `std::map::contains` | `src/tools/tool_registry.cpp` | 22 | `if (tools_.contains(name))` | Duplicate Tool-name registration check (WP7.4) |
@@ -38,7 +38,8 @@ version.
 
 Existing vs. newly introduced (WP7.4):
 
-- Existing (pre-WP7.4): all C++17 rows, `std::span`, `starts_with`.
+- Existing (pre-WP7.4): all C++17 rows except `std::unique_ptr` (C++11), `std::span`, `starts_with`.
+- `std::unique_ptr` (C++11): used for exclusive ownership in `ToolRegistry`; also listed in the assignment's C++17 techniques section — counted separately as an instructor-required technique, not a C++17 language feature.
 - Newly introduced (WP7.4): `std::map::contains`, `std::string_view::contains`,
   `std::optional::transform`, and the C++26 P2741R3 test. Each replaced an
   equivalent C++17/20 spelling (`find() != end()`, `find('\0') != npos`,

@@ -30,7 +30,7 @@ Implementation commit `d6e18e2` (10 files, +334/−7):
 
 Plus this report: `docs/wp7.4-handover-report.md`.
 
-## 5. C++17 compliance (minimum 4 — verified 7, all pre-existing)
+## 5. C++17 compliance (minimum 4 — verified 6, all pre-existing)
 | Feature | File:line |
 |---------|-----------|
 | `std::optional` | `include/ogk/llm/message.hpp:36` |
@@ -39,7 +39,8 @@ Plus this report: `docs/wp7.4-handover-report.md`.
 | `if constexpr` | `src/llm/ollama_client.cpp:102` |
 | `std::filesystem` (`create_directories`) | `src/harness/trajectory.cpp:188` |
 | Structured bindings | `src/tools/tool_registry.cpp:45` |
-| `std::unique_ptr<Tool>` ownership | `include/ogk/tools/tool_registry.hpp:36` |
+
+**Note:** `std::unique_ptr<Tool>` ownership (`include/ogk/tools/tool_registry.hpp:36`) is a C++11 feature used for exclusive ownership in `ToolRegistry`. It is also listed in the assignment's C++17 techniques section as a required technique; it is tracked separately as an instructor-required technique, not as a C++17 language-standard feature.
 
 ## 6. C++20 compliance (minimum 2 — verified 3)
 | Feature | File:line | Origin |
@@ -155,4 +156,4 @@ Remaining work:
 - Maintainer review of branch `feature/wp7.4-cpp-compliance` (optionally via PR from the pushed branch); do not merge without approval.
 - Optional future (not WP7.4 scope): raise CMake minimum to ≥3.25 to use `CXX_STANDARD 26` instead of the explicit-flag probe; consider more C++23 features (`std::expected`) only where they genuinely fit.
 
-Acceptance check: C++17 ≥4 ✓ (7) · C++20 ≥2 ✓ (3) · C++23 ≥2 ✓ (2) · C++26 ≥1 ✓ (P2741R3, Clang 18 CI PASS) · framework C++23 ✓ · independent C++26 target ✓ · CMake detection incl. explicit-failure path ✓ · CI C++26 job ✓ · cross-platform regression preserved (3 existing jobs PASS unchanged) ✓ · docs accurate ✓ · commit+push verified ✓ · no merge into main ✓.
+Acceptance check: C++17 ≥4 ✓ (6) · C++20 ≥2 ✓ (3) · C++23 ≥2 ✓ (2) · C++26 ≥1 ✓ (P2741R3, Clang 18 CI PASS) · framework C++23 ✓ · independent C++26 target ✓ · CMake detection incl. explicit-failure path ✓ · CI C++26 job ✓ · cross-platform regression preserved (3 existing jobs PASS unchanged) ✓ · docs accurate ✓ · commit+push verified ✓ · no merge into main ✓.
