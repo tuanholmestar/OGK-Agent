@@ -157,6 +157,8 @@ if(OGK_BUILD_CPP26_TEST)
     endif()
 endif()
 
+option(OGK_BUILD_REAL_OLLAMA_TESTS "Build real Ollama integration tests (opt-in, requires OGK_REAL_OLLAMA=1)" OFF)
+
 option(OGK_BUILD_EXAMPLES "Build benchmark examples" OFF)
 if(OGK_BUILD_EXAMPLES)
     add_executable(ogk_phase5_benchmark
@@ -376,6 +378,31 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_integration_tests.py
             $<TARGET_FILE:ogk_integration_tests>
     )
+
+    # Real Ollama integration tests (opt-in: OGK_BUILD_REAL_OLLAMA_tests=ON).
+    # These connect to a real Ollama server and are controlled at runtime by
+    # the OGK_REAL_OLLAMA environment variable. When disabled, the test
+    # executable prints SKIP and exits 0, so CTest reports it as passed
+    # (skipped). They never become mandatory CI tests.
+    if(OGK_BUILD_REAL_OLLAMA_TESTS)
+        add_executable(ogk_real_ollama_tests
+            tests/real/real_ollama_tests.cpp
+        )
+
+        target_link_libraries(ogk_real_ollama_tests
+            PRIVATE
+                ogk_agent
+        )
+
+        add_test(
+            NAME ogk_real_ollama_tests
+            COMMAND $<TARGET_FILE:ogk_real_ollama_tests>
+        )
+
+        set_tests_properties(ogk_real_ollama_tests PROPERTIES
+            SKIP_RETURN_CODE 0
+        )
+    endif()
 
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_executable(ogk_native_environment_linux_tests

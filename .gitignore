@@ -19,3 +19,9 @@
 *.dylib
 *.dll
 *.exe
+
+# Real integration test artifacts
+mock_real_test.log
+real_ollama_results.json
+benchmark_results/
+phase5_results/
