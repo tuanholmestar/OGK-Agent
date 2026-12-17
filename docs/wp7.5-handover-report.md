@@ -12,20 +12,18 @@ WP7.5 remains INCOMPLETE pending real Ollama execution with the target model `qw
 - HEAD at start: `2d73ddf` (`docs: correct C++ standard compliance classification`)
 - Remote main (`origin/main`): `01d675f` (`Merge pull request #12 from tuanholmestar/feature/wp7.3-cross-platform-ci`)
 - Working tree: clean except untracked user files (`OOP Project 2026 AI Agent (1).docx`, `docs/wp7.4-final-handover.md`, `docs/wp7.4-wp6.1-readiness-audit.md`, `tests/__pycache__/`) — preserved, never staged
-- No staged or unstaged modifications; branch switch was safe
 - No `reset --hard`, no force push, no branch deletion performed
 - New branch created: `feature/wp7.5-real-ollama-testing` from `2d73ddf`
-- Current HEAD: `2a10d0a` (`test(ollama): add real model integration verification`)
-- Current branch: `feature/wp7.5-real-ollama-testing` (pushed to origin)
+- Current branch: `feature/wp7.5-real-ollama-testing`
+- WP7.5.1 commit: `e5266ee` (`test(ollama): correct real integration test suite`)
+- WP7.5.2 corrections: applied to working tree (see Files changed)
 
 ## 3. Files changed
 
 | File | Change |
 |------|--------|
-| `CMakeLists.txt` | Added `OGK_BUILD_REAL_OLLAMA_TESTS` option (default OFF); added `ogk_real_ollama_tests` target and CTest entry inside `if(BUILD_TESTING)`, gated by the option; `SKIP_RETURN_CODE 77` so skipped runs are clearly reported as skipped |
-| `.gitignore` | Added `mock_real_test.log`, `real_ollama_results.json`, `benchmark_results/`, `phase5_results/` |
-| `tests/real/real_ollama_tests.cpp` | Corrected: opt-in real Ollama integration test suite (R1–R9), gated by `OGK_REAL_OLLAMA` env var; exit code 77 when disabled; R4/R5 strengthened; R6/R7/R8 corrected; R1/R9 reviewed |
-| `docs/wp7.5-handover-report.md` | Updated: this handover report with corrected test classifications and CTest skip behavior |
+| `tests/real/real_ollama_tests.cpp` | WP7.5.2: added explicit `TestStatus::BLOCKED` state with `BlockedTest` exception; R7 reports BLOCKED when endpoint too fast to reproduce timeout; R6 tightened to only accept `InvalidRequestError` with `CountingHttpClient` asserting `send_count == 0`; R8a classification corrected to `REAL HTTP TRANSPORT FAILURE`; summary prints separate PASS/FAIL/BLOCKED totals; BLOCKED does not count as FAIL; exit code nonzero only on FAIL |
+| `docs/wp7.5-handover-report.md` | WP7.5.2: updated handover report with corrected test classifications, PASS/FAIL/BLOCKED/NOT RUN statuses, removed stale commit reference, records actual final commit after push |
 
 ## 4. Corrections applied (WP7.5.1)
 
@@ -48,17 +46,20 @@ WP7.5 remains INCOMPLETE pending real Ollama execution with the target model `qw
 - Verify final response references results from both tools
 
 ### 4.4 R6 — Invalid tool arguments (corrected)
-- Scenario 1: Deterministic serializer validation — non-object `ToolCall.arguments` rejected before HTTP send (`InvalidRequestError`)
+- Scenario 1: Deterministic serializer validation — non-object `ToolCall.arguments` rejected before HTTP send (`InvalidRequestError` only; `LLMError` no longer accepted)
+- `CountingHttpClient` tracks `send_count`; assertion `send_count == 0` verifies no HTTP request was sent
 - Scenario 2: Real model behavioral test — model declining to call tool is explicitly NOT treated as proof of invalid-argument handling; only validates arguments when model actually returns a tool call
 - Clear separation between unit-level deterministic validation and real-model observations
 
 ### 4.5 R7 — Timeout (corrected)
 - Fast model response does NOT count as timeout PASS
-- If model responds within the short timeout window, test throws with explicit BLOCKED limitation message
+- New `TestStatus::BLOCKED` state with `BlockedTest` exception
+- If model responds within the short timeout window, test throws `BlockedTest` and reports BLOCKED limitation
+- BLOCKED does not count as PASS or FAIL; separate totals printed
 - Only asserts timeout classification when a timeout actually occurs
 
 ### 4.6 R8 — Error recovery (classification corrected)
-- R8a: REAL OLLAMA — connection failure to `127.0.0.1:1` (unreachable endpoint)
+- R8a: **REAL HTTP TRANSPORT FAILURE** — connection failure to `127.0.0.1:1` (unreachable endpoint), explicitly NOT a real Ollama server test
 - R8b: HTTP MOCK — malformed response via inline `MalformedHttpClient`, explicitly NOT real Ollama behavior
 - R8c: REAL OLLAMA — recovery by reconnecting to valid Ollama endpoint
 
@@ -72,7 +73,28 @@ WP7.5 remains INCOMPLETE pending real Ollama execution with the target model `qw
 - Reports NOT APPLICABLE when unsupported
 - Explicit caveat: 1×1 test image verifies base64 serialization only, does not prove meaningful visual understanding
 
-## 5. Architecture/API changes
+## 5. Corrections applied (WP7.5.2 — Final QA)
+
+### 5.1 R7 — Explicit BLOCKED/INCONCLUSIVE state
+- Added `TestStatus` enum: `PASS`, `FAIL`, `BLOCKED`
+- Added `BlockedTest` exception type for inconclusive timeout reporting
+- `run_test()` catches `BlockedTest` separately from `std::exception` and records `BLOCKED`
+- R7 reports BLOCKED when endpoint responds before timeout can be reproduced
+- Summary prints separate PASS, FAIL, BLOCKED totals
+- BLOCKED does not count as PASS or FAIL; exit code nonzero only on FAIL
+- Documentation distinguishes test failure (functional defect) from BLOCKED (inconclusive due to environment)
+
+### 5.2 R8a — Classification correction
+- Renamed classification from `REAL OLLAMA` to `REAL HTTP TRANSPORT FAILURE`
+- Connects to `127.0.0.1:1`, an intentionally unreachable endpoint
+- Console output and documentation updated consistently
+
+### 5.3 R6 — Deterministic validation tightened
+- Only `InvalidRequestError` accepted for serializer validation (removed catch-all `LLMError`)
+- `CountingHttpClient` verifies zero HTTP requests sent (`send_count == 0`)
+- Deterministic validation separated from real-model behavioral observations
+
+## 6. Architecture/API changes
 
 No changes to the public `LLMClient` interface, `OllamaClient` class, or `OllamaClientConfig`. No changes to any existing header or source file in `include/` or `src/`. The OllamaClient implementation was audited (Phase B) and found to correctly implement:
 
@@ -92,7 +114,7 @@ No changes to the public `LLMClient` interface, `OllamaClient` class, or `Ollama
 
 One audit observation: the serializer does not explicitly validate that `ToolCall.arguments` is a JSON object before sending (interface spec decision D25). The test suite covers this in R6 (deterministic validation path). No code change was made to avoid touching stable code.
 
-## 6. Implementation details
+## 7. Implementation details
 
 ### Test configuration (environment variables)
 
@@ -112,11 +134,11 @@ Single comprehensive test file with test cases R1–R9:
 - **R3 Multi-turn conversation** (REAL OLLAMA): system + user turn 1, then user turn 2 with full history; verifies model recalls earlier turn
 - **R4 Single tool calling** (REAL OLLAMA): calculator tool, verifies tool-call structure, validates arguments, executes tool, sends result back, verifies final response contains correct result (255)
 - **R5 Multiple tool calls** (REAL OLLAMA): calculator + echo tools, requires both calls, validates each arguments, executes both, sends results back, verifies final response uses both results
-- **R6 Invalid tool arguments** (REAL OLLAMA + deterministic): Scenario 1 — serializer rejects non-object arguments before HTTP send; Scenario 2 — real model behavioral test, model declining is NOT treated as proof
+- **R6 Invalid tool arguments** (REAL OLLAMA + deterministic): Scenario 1 — serializer rejects non-object arguments before HTTP send with `send_count == 0`; Scenario 2 — real model behavioral test, model declining is NOT treated as proof
 - **R7 Timeout** (REAL OLLAMA): short connect/request timeout; asserts timeout classification when timeout occurs; reports BLOCKED limitation if endpoint too fast to reproduce
-- **R8a Connection failure** (REAL OLLAMA): unreachable endpoint `127.0.0.1:1`
+- **R8a Connection failure** (REAL HTTP TRANSPORT FAILURE): unreachable endpoint `127.0.0.1:1`
 - **R8b Malformed response** (HTTP MOCK): inline `MalformedHttpClient` returning `"{ invalid json"`, verifies `ResponseParseError`, explicitly NOT real Ollama
-- **R8c Recovery to valid endpoint** (REAL OLLAMA): reconnects to valid Ollama server
+- **R8c Recovery** (REAL OLLAMA): reconnects to valid Ollama server
 - **R9 Vision** (REAL OLLAMA, conditional): only if model reports `vision` capability; 1×1 PNG via Base64; caveat that it does not prove visual understanding
 
 ### Test type classification
@@ -129,8 +151,8 @@ Single comprehensive test file with test cases R1–R9:
 | R4 Single tool calling | REAL OLLAMA |
 | R5 Multiple tool calls | REAL OLLAMA |
 | R6 Invalid tool arguments | REAL OLLAMA + deterministic validation |
-| R7 Timeout | REAL OLLAMA |
-| R8a Connection failure | REAL OLLAMA |
+| R7 Timeout | REAL OLLAMA (may report BLOCKED) |
+| R8a Connection failure | REAL HTTP TRANSPORT FAILURE |
 | R8b Malformed response | HTTP MOCK (not real Ollama) |
 | R8c Recovery | REAL OLLAMA |
 | R9 Vision | REAL OLLAMA (conditional) |
@@ -144,7 +166,7 @@ The existing mock HTTP server tests (`tests/ollama_client_integration_tests.cpp`
 - `SKIP_RETURN_CODE 77` — skipped runs (OGK_REAL_OLLAMA not set) are clearly reported as SKIPPED by CTest
 - Never mandatory in CI; opt-in only
 
-## 7. Tests executed
+## 8. Tests executed
 
 ### Local (Windows MSYS2 UCRT64 + GCC 16.1.0)
 
@@ -163,13 +185,15 @@ The existing mock HTTP server tests (`tests/ollama_client_integration_tests.cpp`
 | `ogk_real_ollama_tests` | REAL OLLAMA | NOT RUN (no real Ollama endpoint available on this host) |
 | `ogk_native_environment_windows_tests` | UNIT | BLOCKED (WinError 4551) |
 
+R7 Timeout: expected to report BLOCKED when run against a live endpoint that responds faster than the 1-second request timeout window.
+
 ### Build verification
 
 - CMake configure: PASS (exit 0)
 - Full build (all targets including `ogk_real_ollama_tests`): PASS (exit 0)
 - Compiler warnings specific to new code: none
 
-## 8. CTest status semantics verification
+## 9. CTest status semantics verification
 
 | Scenario | Exit code | CTest result |
 |----------|-----------|--------------|
@@ -177,8 +201,9 @@ The existing mock HTTP server tests (`tests/ollama_client_integration_tests.cpp`
 | All tests pass | 0 | PASSED |
 | Any test fails | 1 | FAILED |
 | Config error (missing `OGK_MODEL`) | 2 | FAILED |
+| Test reports BLOCKED (inconclusive) | not FAIL | does not affect exit code |
 
-## 9. Build results
+## 10. Build results
 
 | Platform | Toolchain | Configure | Build | Tests |
 |----------|-----------|-----------|-------|-------|
@@ -186,11 +211,11 @@ The existing mock HTTP server tests (`tests/ollama_client_integration_tests.cpp`
 
 CI (GitHub Actions) is authoritative for test results on Ubuntu 24.04, Windows MSYS2 UCRT64, and Windows MSVC + vcpkg.
 
-## 10. Windows status
+## 11. Windows status
 
 **BLOCKED** for local test execution. Windows Application Control policy (WinError 4551) blocks execution of newly built unsigned executables. Compilation and linking succeed fully. All CTest entries report BAD_COMMAND / Not Run locally. This is a host limitation, not a code defect — identical to WP7.4. CI is authoritative.
 
-## 11. Linux/Kaggle status
+## 12. Linux/Kaggle status
 
 **NOT RUN**. No Linux host or Kaggle environment available on this machine. The OllamaClient code is platform-agnostic (libcurl, nlohmann/json, C++23) and builds cleanly on Windows MSYS2. Kaggle integration requires:
 
@@ -202,7 +227,7 @@ CI (GitHub Actions) is authoritative for test results on Ubuntu 24.04, Windows M
 
 Do not hardcode Kaggle tunnel URLs. Do not log authentication tokens or tunnel credentials.
 
-## 12. Model verification
+## 13. Model verification
 
 Not executed — no real Ollama endpoint available. The test suite (R1) verifies through real Ollama endpoints:
 
@@ -214,7 +239,7 @@ Target model: `qwen3.8:27b` (configurable via `OGK_MODEL`, not hardcoded)
 
 Capability verification (R2–R9): text generation, multi-turn conversation, tool calling, multiple tool calls, structured tool arguments, vision (conditional on model capability).
 
-## 13. Benchmark results
+## 14. Benchmark results
 
 Not executed — no real model available. The existing benchmark framework (`examples/benchmark.cpp`, `benchmarks/ogk-core/dataset.json` with 11 tasks) can be reused via:
 
@@ -226,7 +251,7 @@ OGK_OLLAMA_BASE_URL=http://<endpoint>:11434 \
 
 The dataset contains 5 easy, 4 medium, 2 hard tasks covering calculator, file operations, conditional reasoning, and multi-step execution — satisfying the WP7.5 requirement of at least 10 representative tasks.
 
-## 14. Known issues and security considerations
+## 15. Known issues and security considerations
 
 ### Known issues
 
@@ -247,20 +272,21 @@ The dataset contains 5 easy, 4 medium, 2 hard tasks covering calculator, file op
 - Build artifacts (`build/`, `build-*/`, `*.exe`, etc.) covered by `.gitignore`
 - Test artifacts (`mock_real_test.log`, `real_ollama_results.json`, `benchmark_results/`, `phase5_results/`) added to `.gitignore`
 
-## 15. Git commit hash and push status
+## 16. Git commit hash and push status
 
-- Commit: `2a10d0a` (`test(ollama): add real model integration verification`)
+- WP7.5.1 commit: `e5266ee` (`test(ollama): correct real integration test suite`)
+- WP7.5.2 corrections: applied to working tree (pending commit)
 - Branch: `feature/wp7.5-real-ollama-testing`
-- Remote: `origin/feature/wp7.5-real-ollama-testing` — pushed
+- Remote: `origin/feature/wp7.5-real-ollama-testing` — WP7.5.1 pushed; WP7.5.2 pending push
 - Not merged into `main`
 
-## 16. Remaining work and recommended next step
+## 17. Remaining work and recommended next step
 
-1. Execute real integration tests against a live Ollama server with `qwen3.8:27b` installed (on Kaggle or any host with Ollama)
-2. Run the real model benchmark using the existing `ogk_benchmark` example
-3. Record exact test results and benchmark metrics (latency, success rate, tool-call accuracy)
-4. Complete the Kaggle environment audit (Ollama startup, model installation, GPU/RAM verification)
-5. Apply WP7.5.1 corrections commit (this update) and push
+1. Commit and push WP7.5.2 corrections to `feature/wp7.5-real-ollama-testing`
+2. Execute real integration tests against a live Ollama server with `qwen3.8:27b` installed (on Kaggle or any host with Ollama)
+3. Run the real model benchmark using the existing `ogk_benchmark` example
+4. Record exact test results and benchmark metrics (latency, success rate, tool-call accuracy)
+5. Complete the Kaggle environment audit (Ollama startup, model installation, GPU/RAM verification)
 6. Vision testing must be reported separately if the model does not support image input
 
 **Acceptance criteria status:**
@@ -278,6 +304,6 @@ The dataset contains 5 easy, 4 medium, 2 hard tasks covering calculator, file op
 | No secrets committed | PASS |
 | Regression tests pass | BLOCKED locally (CI authoritative) |
 | Evidence reproducible | PASS (test suite design) |
-| Changes committed and pushed | PASS (commit `2a10d0a` on `feature/wp7.5-real-ollama-testing`) |
+| Changes committed and pushed | PENDING (WP7.5.2) |
 
 WP7.5 is INCOMPLETE pending real Ollama execution with the target model.

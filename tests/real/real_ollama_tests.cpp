@@ -32,9 +32,29 @@ namespace {
 
 static constexpr int EXIT_SKIP = 77;
 
+enum class TestStatus {
+    PASS,
+    FAIL,
+    BLOCKED
+};
+
+struct BlockedTest : public std::runtime_error {
+    explicit BlockedTest(const std::string& what)
+        : std::runtime_error(what) {}
+};
+
+const char* status_to_string(TestStatus status) {
+    switch (status) {
+        case TestStatus::PASS:   return "PASS";
+        case TestStatus::FAIL:   return "FAIL";
+        case TestStatus::BLOCKED:return "BLOCKED";
+    }
+    return "UNKNOWN";
+}
+
 struct TestResult {
     std::string name;
-    bool passed;
+    TestStatus status;
     std::string error;
     double elapsed_ms;
     std::string classification; // "REAL OLLAMA", "MOCK", "HTTP MOCK SERVER"
@@ -72,16 +92,22 @@ void run_test(const std::string& name, const std::function<void()>& fn,
               const std::string& classification) {
     TestResult r;
     r.name = name;
-    r.passed = false;
+    r.status = TestStatus::FAIL;
     r.elapsed_ms = 0.0;
     r.classification = classification;
 
     auto start = std::chrono::steady_clock::now();
     try {
         fn();
-        r.passed = true;
+        r.status = TestStatus::PASS;
         std::cout << "[       OK ] " << name << " [" << classification << "]\n";
+    } catch (const BlockedTest& error) {
+        r.status = TestStatus::BLOCKED;
+        r.error = error.what();
+        std::cout << "[  BLOCKED ] " << name << " [" << classification << "]\n";
+        std::cout << "             " << r.error << '\n';
     } catch (const std::exception& error) {
+        r.status = TestStatus::FAIL;
         r.error = error.what();
         std::cout << "[  FAILED  ] " << name << " [" << classification << "]\n";
         std::cout << "             " << r.error << '\n';
@@ -112,6 +138,26 @@ class MalformedHttpClient : public HttpClient {
 public:
     HttpResponse send(const HttpRequest&) override {
         return {200, {}, "{ invalid json"};
+    }
+};
+
+// ---------------------------------------------------------------------------
+// CountingHttpClient for R6 deterministic validation.
+// Tracks how many times send() is invoked to assert zero HTTP traffic
+// when the serializer rejects a request before sending.
+// ---------------------------------------------------------------------------
+
+class CountingHttpClient : public HttpClient {
+public:
+    int send_count = 0;
+    std::string last_url;
+    std::string last_method;
+
+    HttpResponse send(const HttpRequest& request) override {
+        ++send_count;
+        last_url = request.url;
+        last_method = request.method;
+        return {200, {}, "{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"}}"};
     }
 };
 
@@ -559,7 +605,6 @@ void test_multiple_tool_calls() {
 
 void test_invalid_tool_arguments() {
     const std::string model = env_or("OGK_MODEL", "");
-    OllamaClient client(make_config(model, 10, 300));
 
     // Scenario 1: Deterministic validation -- serializer rejects non-object
     // ToolCall.arguments before any HTTP request is made.
@@ -595,19 +640,29 @@ void test_invalid_tool_arguments() {
     bad_req.tools = {calc_tool};
     bad_req.model = model;
 
+    // Use a counting HttpClient to assert zero HTTP requests are sent
+    // when the serializer rejects non-object ToolCall.arguments.
+    auto counting = std::make_unique<CountingHttpClient>();
+    CountingHttpClient* counting_ptr = counting.get();
+    OllamaClient validating_client(make_config(model, 10, 300), std::move(counting));
+
     bool serializer_rejected = false;
     try {
-        client.chat(bad_req);
+        validating_client.chat(bad_req);
     } catch (const InvalidRequestError&) {
-        serializer_rejected = true;
-    } catch (const LLMError&) {
         serializer_rejected = true;
     }
     if (!serializer_rejected) {
         throw std::runtime_error("Deterministic validation FAILED: serializer did not reject non-object arguments");
     }
+    if (counting_ptr->send_count != 0) {
+        throw std::runtime_error(
+            "Deterministic validation FAILED: HTTP request was sent (" +
+            std::to_string(counting_ptr->send_count) + " send(s)) despite serializer rejection");
+    }
     std::cout << "         Scenario 1 (deterministic validation): "
-              << "Serializer rejected non-object ToolCall.arguments before HTTP send\n";
+              << "Serializer rejected non-object ToolCall.arguments before HTTP send "
+              << "(send_count=" << counting_ptr->send_count << ")\n";
 
     // Scenario 2: Real model behavioral test with constrained tool definition.
     // A model declining to call the tool is an acceptable behavioral outcome
@@ -703,7 +758,7 @@ void test_timeout() {
     if (!caught_timeout) {
         // Model responded quickly -- cannot deterministically verify timeout
         // behavior against this endpoint. Report limitation, do not pass.
-        throw std::runtime_error(
+        throw BlockedTest(
             "Timeout test inconclusive: model responded within " +
             std::to_string(static_cast<int>(elapsed)) +
             " ms (1-second request timeout). Cannot deterministically verify "
@@ -926,11 +981,11 @@ int main() {
     // R6: Invalid tool arguments -- REAL OLLAMA + deterministic validation
     run_test("R6: Invalid tool arguments", test_invalid_tool_arguments, "REAL OLLAMA + deterministic");
 
-    // R7: Timeout -- REAL OLLAMA
+    // R7: Timeout -- REAL OLLAMA (may report BLOCKED if endpoint too fast)
     run_test("R7: Timeout", test_timeout, "REAL OLLAMA");
 
-    // R8a: Connection failure -- REAL OLLAMA
-    run_test("R8a: Connection failure", test_connection_failure, "REAL OLLAMA");
+    // R8a: Connection failure -- REAL HTTP TRANSPORT FAILURE (unreachable endpoint, NOT real Ollama)
+    run_test("R8a: Connection failure", test_connection_failure, "REAL HTTP TRANSPORT FAILURE");
 
     // R8b: Malformed response -- HTTP MOCK (not real Ollama)
     run_test("R8b: Malformed response", test_malformed_response, "HTTP MOCK");
@@ -943,17 +998,22 @@ int main() {
 
     // Summary
     std::cout << "\n========== TEST SUMMARY ==========\n";
-    int passed = 0, failed = 0;
+    int passed = 0, failed = 0, blocked = 0;
     for (const auto& r : results) {
-        std::cout << (r.passed ? "[ PASS ]" : "[ FAIL ]") << " " << r.name
+        std::cout << "[" << status_to_string(r.status) << "] " << r.name
                   << " [" << r.classification << "] (" << r.elapsed_ms << " ms)\n";
         if (!r.error.empty()) {
             std::cout << "         " << r.error << '\n';
         }
-        if (r.passed) passed++; else failed++;
+        switch (r.status) {
+            case TestStatus::PASS:   ++passed; break;
+            case TestStatus::FAIL:   ++failed; break;
+            case TestStatus::BLOCKED:++blocked; break;
+        }
     }
     std::cout << "Passed: " << passed << "\n";
     std::cout << "Failed: " << failed << "\n";
+    std::cout << "Blocked: " << blocked << "\n";
     std::cout << "==================================\n";
 
     return failed == 0 ? 0 : 1;
