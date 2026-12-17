@@ -691,7 +691,11 @@ void test_invalid_tool_arguments() {
     req2.tools = {strict_tool};
     req2.model = model;
 
-    ChatResponse resp2 = client.chat(req2);
+    // Scenario 2: separate OllamaClient using the real HTTP implementation
+    // (not the CountingHttpClient from Scenario 1).
+    OllamaClient scenario2_client(make_config(model, 10, 300));
+
+    ChatResponse resp2 = scenario2_client.chat(req2);
 
     if (!resp2.message.tool_calls.empty()) {
         bool validated_any = false;
@@ -767,6 +771,19 @@ void test_timeout() {
         );
     }
 
+    // R7 verifies request timeout specifically. Only TimeoutKind::Request
+    // counts as PASS. An unexpected kind (e.g. Connect) is a functional
+    // failure, not a PASS.
+    if (caught_kind != TimeoutKind::Request) {
+        throw std::runtime_error(
+            "Timeout test FAILED: unexpected timeout kind. Expected "
+            "TimeoutKind::Request (1-second request timeout) but got "
+            + std::string(caught_kind == TimeoutKind::Connect ? "Connect" : "unknown")
+            + ". R7 is designed to verify request timeout against a slow "
+            "model response, not connection-level timeout."
+        );
+    }
+
     std::cout << "         Timeout verified: kind="
               << (caught_kind == TimeoutKind::Connect ? "Connect" : "Request")
               << ", elapsed=" << elapsed << " ms\n";
@@ -774,13 +791,13 @@ void test_timeout() {
 
 // ---------------------------------------------------------------------------
 // R8: Error recovery
-// R8a: REAL OLLAMA connection failure (unreachable endpoint)
+// R8a: REAL HTTP TRANSPORT FAILURE (unreachable endpoint, NOT real Ollama)
 // R8b: HTTP MOCK malformed-response (inline mock HttpClient, NOT real Ollama)
 // R8c: REAL OLLAMA recovery (reconnect to valid endpoint)
 // ---------------------------------------------------------------------------
 
 void test_connection_failure() {
-    // R8a: REAL OLLAMA -- connection failure to controlled unreachable endpoint
+    // R8a: REAL HTTP TRANSPORT FAILURE -- connection failure to controlled unreachable endpoint
     OllamaClientConfig config;
     config.base_url = "http://127.0.0.1:1";
     config.model = "test-model";
@@ -809,7 +826,7 @@ void test_connection_failure() {
     if (!caught) {
         throw std::runtime_error("Expected ConnectionError or Connect timeout for unreachable endpoint");
     }
-    std::cout << "         R8a (REAL OLLAMA connection failure): PASS\n";
+    std::cout << "         R8a (REAL HTTP TRANSPORT FAILURE): PASS\n";
 }
 
 void test_malformed_response() {
