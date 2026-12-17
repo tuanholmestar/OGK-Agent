@@ -138,6 +138,25 @@ endif()
 # Testing
 include(CTest)
 
+# Independent C++26 (P2741R3) compile test. OFF by default: the framework
+# stays C++23 and normal builds are unaffected. When ON, compiler support
+# is probed in tests/cpp26/CMakeLists.txt before the target is exposed.
+option(OGK_BUILD_CPP26_TEST "Build the independent C++26 P2741R3 compile test" OFF)
+option(OGK_REQUIRE_CPP26_TEST "Fail configure if C++26 P2741R3 verification is unavailable" OFF)
+if(OGK_REQUIRE_CPP26_TEST AND NOT OGK_BUILD_CPP26_TEST)
+    message(FATAL_ERROR
+        "OGK_REQUIRE_CPP26_TEST requires OGK_BUILD_CPP26_TEST=ON")
+endif()
+if(OGK_BUILD_CPP26_TEST)
+    add_subdirectory(tests/cpp26)
+    if(TARGET ogk_cpp26_compile_test AND BUILD_TESTING)
+        add_test(
+            NAME ogk_cpp26_compile_test
+            COMMAND ogk_cpp26_compile_test
+        )
+    endif()
+endif()
+
 option(OGK_BUILD_EXAMPLES "Build benchmark examples" OFF)
 if(OGK_BUILD_EXAMPLES)
     add_executable(ogk_phase5_benchmark

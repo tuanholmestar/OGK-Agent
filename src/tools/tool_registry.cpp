@@ -19,7 +19,7 @@ void ToolRegistry::register_tool(std::unique_ptr<Tool> tool)
     }
 
     const std::string name(tool->name());
-    if (tools_.find(name) != tools_.end()) {
+    if (tools_.contains(name)) {
         throw ToolConfigError("A Tool with this name is already registered");
     }
 

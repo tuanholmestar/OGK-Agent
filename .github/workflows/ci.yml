@@ -277,3 +277,57 @@ jobs:
             kill "$(cat mock_server.pid)" 2>/dev/null || true
           fi
           pkill -f "tests/mock_server.py" 2>/dev/null || true
+
+  cpp26-clang18:
+    name: C++26 P2741R3 verification (Clang 18)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Clang 18 toolchain and framework dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-18 \
+            cmake \
+            libcurl4-openssl-dev \
+            libsqlite3-dev \
+            nlohmann-json3-dev \
+            libssl-dev \
+            python3
+
+      - name: Report compiler version
+        run: clang++-18 --version
+
+      - name: Verify __cpp_static_assert feature-test macro
+        run: |
+          value=$(clang++-18 -std=c++2c -E -dM -x c++ /dev/null \
+            | awk '/__cpp_static_assert/{print $3}' | tr -d 'L')
+          echo "__cpp_static_assert=$value"
+          test -n "$value" && test "$value" -ge 202306
+
+      - name: Compile P2741R3 test directly with Clang 18
+        run: |
+          clang++-18 -std=c++2c -Wall -Wextra -Wpedantic -pedantic-errors \
+            -c tests/cpp26/p2741_static_assert.cpp -o p2741_static_assert.o
+          clang++-18 -std=c++2c p2741_static_assert.o -o p2741_static_assert
+          ./p2741_static_assert
+          echo "C++26 P2741R3 direct compile and run: PASS"
+
+      - name: Configure CMake C++26 verification target
+        run: |
+          cmake -S . -B build-cpp26 \
+            -DCMAKE_C_COMPILER=clang-18 \
+            -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DBUILD_TESTING=ON \
+            -DOGK_BUILD_CPP26_TEST=ON \
+            -DOGK_REQUIRE_CPP26_TEST=ON
+
+      - name: Build C++26 verification target
+        run: cmake --build build-cpp26 --target ogk_cpp26_compile_test --parallel 2
+
+      - name: Run C++26 verification test
+        run: ctest --test-dir build-cpp26 -R ogk_cpp26_compile_test --output-on-failure

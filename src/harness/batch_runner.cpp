@@ -40,15 +40,18 @@ std::string fnv1a_64_to_hex(uint64_t hash) {
 }
 
 nlohmann::json optional_double(const std::optional<double>& value) {
-    return value.has_value() ? nlohmann::json(*value) : nlohmann::json(nullptr);
+    return value.transform([](double v) { return nlohmann::json(v); })
+                .value_or(nlohmann::json(nullptr));
 }
 
 nlohmann::json optional_long_long(const std::optional<long long>& value) {
-    return value.has_value() ? nlohmann::json(*value) : nlohmann::json(nullptr);
+    return value.transform([](long long v) { return nlohmann::json(v); })
+                .value_or(nlohmann::json(nullptr));
 }
 
 nlohmann::json optional_string(const std::optional<std::string>& value) {
-    return value.has_value() ? nlohmann::json(*value) : nlohmann::json(nullptr);
+    return value.transform([](const std::string& v) { return nlohmann::json(v); })
+                .value_or(nlohmann::json(nullptr));
 }
 
 Trajectory make_error_trajectory(const TaskDefinition& task, const std::string& model,
