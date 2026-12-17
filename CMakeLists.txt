@@ -379,11 +379,12 @@ if(BUILD_TESTING)
             $<TARGET_FILE:ogk_integration_tests>
     )
 
-    # Real Ollama integration tests (opt-in: OGK_BUILD_REAL_OLLAMA_tests=ON).
+    # Real Ollama integration tests (opt-in: OGK_BUILD_REAL_OLLAMA_TESTS=ON).
     # These connect to a real Ollama server and are controlled at runtime by
     # the OGK_REAL_OLLAMA environment variable. When disabled, the test
-    # executable prints SKIP and exits 0, so CTest reports it as passed
-    # (skipped). They never become mandatory CI tests.
+    # executable returns exit code 77, which CTest maps to SKIPPED via
+    # SKIP_RETURN_CODE 77. When enabled, exit 0 means all tests passed,
+    # nonzero means at least one test failed. Never mandatory in CI.
     if(OGK_BUILD_REAL_OLLAMA_TESTS)
         add_executable(ogk_real_ollama_tests
             tests/real/real_ollama_tests.cpp
@@ -400,7 +401,7 @@ if(BUILD_TESTING)
         )
 
         set_tests_properties(ogk_real_ollama_tests PROPERTIES
-            SKIP_RETURN_CODE 0
+            SKIP_RETURN_CODE 77
         )
     endif()
 

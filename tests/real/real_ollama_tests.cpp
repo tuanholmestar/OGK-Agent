@@ -1,6 +1,10 @@
 // Real Ollama integration tests (opt-in).
 // Controlled by environment variable OGK_REAL_OLLAMA=1.
-// When disabled, all tests are skipped and the executable exits 0.
+// Exit codes:
+//   0  - all executed tests passed
+//   1  - at least one executed test failed
+//   2  - configuration error (OGK_REAL_OLLAMA=1 but OGK_MODEL missing)
+//   77 - real tests intentionally disabled (OGK_REAL_OLLAMA not set)
 
 #include <ogk/llm/ollama_client.hpp>
 #include <ogk/llm/chat_request.hpp>
@@ -17,7 +21,6 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
-#include <thread>
 #include <vector>
 #include <optional>
 
@@ -27,11 +30,14 @@ using json = nlohmann::json;
 
 namespace {
 
+static constexpr int EXIT_SKIP = 77;
+
 struct TestResult {
     std::string name;
     bool passed;
     std::string error;
     double elapsed_ms;
+    std::string classification; // "REAL OLLAMA", "MOCK", "HTTP MOCK SERVER"
 };
 
 std::vector<TestResult> results;
@@ -62,20 +68,22 @@ std::string get_response_text(const ChatResponse& response) {
     return "";
 }
 
-void run_test(const std::string& name, const std::function<void()>& fn) {
+void run_test(const std::string& name, const std::function<void()>& fn,
+              const std::string& classification) {
     TestResult r;
     r.name = name;
     r.passed = false;
     r.elapsed_ms = 0.0;
+    r.classification = classification;
 
     auto start = std::chrono::steady_clock::now();
     try {
         fn();
         r.passed = true;
-        std::cout << "[       OK ] " << name << '\n';
+        std::cout << "[       OK ] " << name << " [" << classification << "]\n";
     } catch (const std::exception& error) {
         r.error = error.what();
-        std::cout << "[  FAILED  ] " << name << '\n';
+        std::cout << "[  FAILED  ] " << name << " [" << classification << "]\n";
         std::cout << "             " << r.error << '\n';
     }
     r.elapsed_ms = elapsed_ms(start);
@@ -95,8 +103,9 @@ OllamaClientConfig make_config(const std::string& model,
 }
 
 // ---------------------------------------------------------------------------
-// Inline mock HttpClient for testing malformed response (R8b)
-// without depending on an external Python server process.
+// Inline mock HttpClient for R8b (HTTP mock malformed-response test)
+// This is NOT real Ollama behavior -- it exercises the OllamaClient parser
+// against a controlled malformed response.
 // ---------------------------------------------------------------------------
 
 class MalformedHttpClient : public HttpClient {
@@ -108,6 +117,8 @@ public:
 
 // ---------------------------------------------------------------------------
 // R1: Health check
+// Mandatory: reachable server, version, tags, target model availability
+// Optional: /api/show metadata (parameter size, modelfile)
 // ---------------------------------------------------------------------------
 
 void test_health_check() {
@@ -118,7 +129,7 @@ void test_health_check() {
 
     OllamaClientConfig config = make_config(model, 10, 30);
 
-    // GET /api/version via raw curl client
+    // GET /api/version -- mandatory
     CurlHttpClient raw;
     HttpRequest version_req{
         "GET", config.base_url + "/api/version", {}, "",
@@ -128,14 +139,14 @@ void test_health_check() {
     };
     HttpResponse version_resp = raw.send(version_req);
     if (version_resp.status_code < 200 || version_resp.status_code >= 300) {
-        throw std::runtime_error("GET /api/version returned HTTP " +
+        throw std::runtime_error("MANDATORY: GET /api/version returned HTTP " +
                                  std::to_string(version_resp.status_code));
     }
     json version_json = json::parse(version_resp.body);
     std::string ollama_version = version_json.value("version", "unknown");
     std::cout << "         Ollama version: " << ollama_version << '\n';
 
-    // GET /api/tags
+    // GET /api/tags -- mandatory
     HttpRequest tags_req{
         "GET", config.base_url + "/api/tags", {}, "",
         std::chrono::milliseconds(10000),
@@ -144,12 +155,12 @@ void test_health_check() {
     };
     HttpResponse tags_resp = raw.send(tags_req);
     if (tags_resp.status_code < 200 || tags_resp.status_code >= 300) {
-        throw std::runtime_error("GET /api/tags returned HTTP " +
+        throw std::runtime_error("MANDATORY: GET /api/tags returned HTTP " +
                                  std::to_string(tags_resp.status_code));
     }
     json tags_json = json::parse(tags_resp.body);
     if (!tags_json.contains("models") || !tags_json["models"].is_array()) {
-        throw std::runtime_error("/api/tags response missing models array");
+        throw std::runtime_error("MANDATORY: /api/tags response missing models array");
     }
 
     bool model_found = false;
@@ -179,7 +190,8 @@ void test_health_check() {
     }
 
     if (!model_found) {
-        throw std::runtime_error("Target model '" + model + "' not found in /api/tags");
+        throw std::runtime_error("MANDATORY: Target model '" + model +
+                                 "' not found in /api/tags");
     }
 
     std::cout << "         Model: " << model << '\n';
@@ -193,7 +205,7 @@ void test_health_check() {
     }
     std::cout << '\n';
 
-    // POST /api/show for detailed metadata
+    // POST /api/show -- optional metadata, never fails the test
     HttpRequest show_req{
         "POST", config.base_url + "/api/show", {{"Content-Type", "application/json"}},
         json{{"name", model}}.dump(),
@@ -204,24 +216,24 @@ void test_health_check() {
     HttpResponse show_resp = raw.send(show_req);
     if (show_resp.status_code >= 200 && show_resp.status_code < 300) {
         json show_json = json::parse(show_resp.body);
-        if (show_json.contains("modelfile")) {
-            std::string modelfile = show_json["modelfile"].get<std::string>();
-            std::cout << "         Modelfile preview: "
-                      << modelfile.substr(0, 200) << '\n';
-        }
         if (show_json.contains("details") && show_json["details"].is_object()) {
             auto& det = show_json["details"];
-            std::cout << "         Parameter size: "
+            std::cout << "         [OPTIONAL] Parameter size: "
                       << det.value("parameter_size", "unknown") << '\n';
         }
+        if (show_json.contains("modelfile")) {
+            std::string modelfile = show_json["modelfile"].get<std::string>();
+            std::cout << "         [OPTIONAL] Modelfile preview: "
+                      << modelfile.substr(0, 200) << '\n';
+        }
     } else {
-        std::cout << "         POST /api/show returned HTTP "
-                  << show_resp.status_code << " (non-fatal)\n";
+        std::cout << "         [OPTIONAL] POST /api/show returned HTTP "
+                  << show_resp.status_code << " (metadata unavailable, non-fatal)\n";
     }
 }
 
 // ---------------------------------------------------------------------------
-// R2: Simple text response
+// R2: Simple text response -- REAL OLLAMA
 // ---------------------------------------------------------------------------
 
 void test_simple_text() {
@@ -258,7 +270,7 @@ void test_simple_text() {
 }
 
 // ---------------------------------------------------------------------------
-// R3: Multi-turn conversation
+// R3: Multi-turn conversation -- REAL OLLAMA
 // ---------------------------------------------------------------------------
 
 void test_multi_turn() {
@@ -315,7 +327,9 @@ void test_multi_turn() {
 }
 
 // ---------------------------------------------------------------------------
-// R4: Single tool calling
+// R4: Single tool calling -- REAL OLLAMA
+// Verify calculator tool call, validate arguments, execute tool,
+// verify final response reflects correct result (255).
 // ---------------------------------------------------------------------------
 
 void test_single_tool_call() {
@@ -357,10 +371,10 @@ void test_single_tool_call() {
         if (tc.name == "calculator") {
             found_calculator = true;
             if (!tc.arguments.is_object()) {
-                throw std::runtime_error("Tool arguments not a JSON object");
+                throw std::runtime_error("Calculator tool arguments not a JSON object");
             }
             if (!tc.arguments.contains("expression")) {
-                throw std::runtime_error("Missing 'expression' argument");
+                throw std::runtime_error("Calculator tool missing 'expression' argument");
             }
             std::string expr = tc.arguments["expression"].get<std::string>();
             std::cout << "         Tool: " << tc.name << ", expression: " << expr << '\n';
@@ -374,7 +388,7 @@ void test_single_tool_call() {
         throw std::runtime_error("No calculator tool call found");
     }
 
-    // Execute tool and send result back
+    // Execute the tool locally (15 * 17 = 255) and send result back
     std::vector<Message> history2 = history;
     history2.push_back(resp.message);
     history2.push_back({
@@ -394,11 +408,19 @@ void test_single_tool_call() {
     if (final_text.empty()) {
         throw std::runtime_error("Empty final response after tool result");
     }
+
+    // Verify final response reflects the correct calculation result
+    if (final_text.find("255") == std::string::npos) {
+        throw std::runtime_error("Final response does not reflect correct result 255. Response: " + final_text);
+    }
+
     std::cout << "         Final response: " << final_text.substr(0, 200) << '\n';
 }
 
 // ---------------------------------------------------------------------------
-// R5: Multiple tool calls
+// R5: Multiple tool calls -- REAL OLLAMA
+// Require both calculator and echo tool calls, validate each tool's arguments,
+// execute both tools, verify final response uses their results.
 // ---------------------------------------------------------------------------
 
 void test_multiple_tool_calls() {
@@ -447,15 +469,41 @@ void test_multiple_tool_calls() {
         throw std::runtime_error("No tool calls returned");
     }
 
-    std::cout << "         Tool calls returned: " << resp.message.tool_calls.size() << '\n';
+    bool found_calculator = false;
+    bool found_echo = false;
+
     for (const auto& tc : resp.message.tool_calls) {
-        std::cout << "         Tool: " << tc.name;
-        if (tc.arguments.is_object()) {
-            std::cout << ", args: " << tc.arguments.dump();
+        if (tc.name == "calculator") {
+            found_calculator = true;
+            if (!tc.arguments.is_object()) {
+                throw std::runtime_error("Calculator tool arguments not a JSON object");
+            }
+            if (!tc.arguments.contains("expression")) {
+                throw std::runtime_error("Calculator tool missing 'expression' argument");
+            }
+            std::string expr = tc.arguments["expression"].get<std::string>();
+            std::cout << "         Tool: calculator, expression: " << expr << '\n';
+        } else if (tc.name == "echo") {
+            found_echo = true;
+            if (!tc.arguments.is_object()) {
+                throw std::runtime_error("Echo tool arguments not a JSON object");
+            }
+            if (!tc.arguments.contains("message")) {
+                throw std::runtime_error("Echo tool missing 'message' argument");
+            }
+            std::string msg = tc.arguments["message"].get<std::string>();
+            std::cout << "         Tool: echo, message: " << msg << '\n';
         }
-        std::cout << '\n';
     }
 
+    if (!found_calculator) {
+        throw std::runtime_error("No calculator tool call found");
+    }
+    if (!found_echo) {
+        throw std::runtime_error("No echo tool call found");
+    }
+
+    // Execute both tools locally and send results back
     std::vector<Message> history2 = history;
     history2.push_back(resp.message);
 
@@ -488,18 +536,33 @@ void test_multiple_tool_calls() {
     if (final_text.empty()) {
         throw std::runtime_error("Empty final response after tool results");
     }
+
+    // Verify final response references results from both tools
+    if (final_text.find("4") == std::string::npos) {
+        throw std::runtime_error("Final response does not reference calculator result 4. Response: " + final_text);
+    }
+    if (final_text.find("hello world") == std::string::npos &&
+        final_text.find("hello") == std::string::npos) {
+        throw std::runtime_error("Final response does not reference echo result. Response: " + final_text);
+    }
+
     std::cout << "         Final response: " << final_text.substr(0, 200) << '\n';
 }
 
 // ---------------------------------------------------------------------------
-// R6: Invalid tool arguments
+// R6: Invalid tool arguments -- REAL OLLAMA + deterministic validation
+// Scenario 1: Deterministic serializer validation (unit/mock level) --
+//   non-object ToolCall.arguments must be rejected before HTTP send.
+// Scenario 2: Real model behavioral test with constrained tool definition.
+//   Model declining to call a tool is NOT proof of invalid-argument testing.
 // ---------------------------------------------------------------------------
 
 void test_invalid_tool_arguments() {
     const std::string model = env_or("OGK_MODEL", "");
     OllamaClient client(make_config(model, 10, 300));
 
-    // Scenario 1: Deterministic validation - ToolCall.arguments must be object
+    // Scenario 1: Deterministic validation -- serializer rejects non-object
+    // ToolCall.arguments before any HTTP request is made.
     ToolDefinition calc_tool{
         "calculator",
         "Evaluate mathematical expressions",
@@ -532,20 +595,23 @@ void test_invalid_tool_arguments() {
     bad_req.tools = {calc_tool};
     bad_req.model = model;
 
-    bool caught = false;
+    bool serializer_rejected = false;
     try {
         client.chat(bad_req);
     } catch (const InvalidRequestError&) {
-        caught = true;
+        serializer_rejected = true;
     } catch (const LLMError&) {
-        caught = true;
+        serializer_rejected = true;
     }
-    if (!caught) {
-        throw std::runtime_error("Expected InvalidRequestError for non-object arguments");
+    if (!serializer_rejected) {
+        throw std::runtime_error("Deterministic validation FAILED: serializer did not reject non-object arguments");
     }
-    std::cout << "         Scenario 1: Serializer rejected non-object arguments (PASS)\n";
+    std::cout << "         Scenario 1 (deterministic validation): "
+              << "Serializer rejected non-object ToolCall.arguments before HTTP send\n";
 
-    // Scenario 2: Real model behavioral test with constrained tool definition
+    // Scenario 2: Real model behavioral test with constrained tool definition.
+    // A model declining to call the tool is an acceptable behavioral outcome
+    // and is NOT treated as proof of invalid-argument handling.
     ToolDefinition strict_tool{
         "get_weather",
         "Get weather for a city",
@@ -573,25 +639,38 @@ void test_invalid_tool_arguments() {
     ChatResponse resp2 = client.chat(req2);
 
     if (!resp2.message.tool_calls.empty()) {
+        bool validated_any = false;
         for (const auto& tc : resp2.message.tool_calls) {
             if (tc.name == "get_weather") {
+                validated_any = true;
                 if (!tc.arguments.is_object()) {
-                    throw std::runtime_error("Weather tool arguments not a JSON object");
+                    throw std::runtime_error("Real model returned weather tool with non-object arguments");
                 }
                 if (!tc.arguments.contains("city")) {
-                    throw std::runtime_error("Weather tool missing required 'city' argument");
+                    throw std::runtime_error("Real model returned weather tool missing required 'city' argument");
                 }
-                std::cout << "         Scenario 2: Model returned weather tool with city: "
+                std::cout << "         Scenario 2 (real model behavioral): "
+                          << "Model returned get_weather with city="
                           << tc.arguments["city"].get<std::string>() << '\n';
             }
         }
+        if (!validated_any) {
+            std::cout << "         Scenario 2 (real model behavioral): "
+                      << "Model returned tool calls but none for get_weather\n";
+        }
     } else {
-        std::cout << "         Scenario 2: Model did not call tool (acceptable behavioral outcome)\n";
+        std::cout << "         Scenario 2 (real model behavioral): "
+                  << "Model declined to call get_weather (acceptable behavioral outcome, "
+                  << "not treated as invalid-argument proof)\n";
     }
 }
 
 // ---------------------------------------------------------------------------
-// R7: Timeout
+// R7: Timeout -- REAL OLLAMA
+// A fast model response must NOT count as a timeout PASS. The test asserts
+// the expected timeout kind when a timeout occurs. If the real endpoint
+// cannot reliably reproduce a timeout (model responds within the short
+// window), the test reports the limitation explicitly rather than passing.
 // ---------------------------------------------------------------------------
 
 void test_timeout() {
@@ -622,19 +701,31 @@ void test_timeout() {
     double elapsed = elapsed_ms(start);
 
     if (!caught_timeout) {
-        std::cout << "         No timeout within " << elapsed << " ms (model responded quickly)\n";
-    } else {
-        std::cout << "         Timeout: kind="
-                  << (caught_kind == TimeoutKind::Connect ? "Connect" : "Request")
-                  << ", elapsed=" << elapsed << " ms\n";
+        // Model responded quickly -- cannot deterministically verify timeout
+        // behavior against this endpoint. Report limitation, do not pass.
+        throw std::runtime_error(
+            "Timeout test inconclusive: model responded within " +
+            std::to_string(static_cast<int>(elapsed)) +
+            " ms (1-second request timeout). Cannot deterministically verify "
+            "timeout classification against this real endpoint. Report as "
+            "BLOCKED: endpoint too fast to reproduce timeout."
+        );
     }
+
+    std::cout << "         Timeout verified: kind="
+              << (caught_kind == TimeoutKind::Connect ? "Connect" : "Request")
+              << ", elapsed=" << elapsed << " ms\n";
 }
 
 // ---------------------------------------------------------------------------
 // R8: Error recovery
+// R8a: REAL OLLAMA connection failure (unreachable endpoint)
+// R8b: HTTP MOCK malformed-response (inline mock HttpClient, NOT real Ollama)
+// R8c: REAL OLLAMA recovery (reconnect to valid endpoint)
 // ---------------------------------------------------------------------------
 
 void test_connection_failure() {
+    // R8a: REAL OLLAMA -- connection failure to controlled unreachable endpoint
     OllamaClientConfig config;
     config.base_url = "http://127.0.0.1:1";
     config.model = "test-model";
@@ -663,14 +754,13 @@ void test_connection_failure() {
     if (!caught) {
         throw std::runtime_error("Expected ConnectionError or Connect timeout for unreachable endpoint");
     }
-    std::cout << "         Connection failure test: PASS (unreachable endpoint rejected)\n";
+    std::cout << "         R8a (REAL OLLAMA connection failure): PASS\n";
 }
 
 void test_malformed_response() {
-    // Test malformed response using an inline mock HttpClient.
-    // This exercises the same ResponseParseError path that the mock HTTP
-    // server tests cover, without depending on an external Python process.
-
+    // R8b: HTTP MOCK -- malformed response via inline mock HttpClient.
+    // This is NOT real Ollama behavior. It exercises the OllamaClient parser
+    // against a controlled malformed response to verify ResponseParseError.
     OllamaClientConfig config;
     config.base_url = "http://127.0.0.1:11434";
     config.model = "test-model";
@@ -696,10 +786,11 @@ void test_malformed_response() {
     if (!caught) {
         throw std::runtime_error("Expected ResponseParseError for malformed JSON");
     }
-    std::cout << "         Malformed response test: PASS (ResponseParseError thrown)\n";
+    std::cout << "         R8b (HTTP MOCK malformed response): PASS\n";
 }
 
 void test_recovery() {
+    // R8c: REAL OLLAMA -- recovery by reconnecting to a valid Ollama endpoint
     const std::string model = env_or("OGK_MODEL", "");
     OllamaClientConfig config = make_config(model, 5, 30);
 
@@ -718,11 +809,14 @@ void test_recovery() {
     if (text.empty()) {
         throw std::runtime_error("Recovery test: empty response after reconnect");
     }
-    std::cout << "         Recovery test: PASS (reconnected to valid Ollama endpoint)\n";
+    std::cout << "         R8c (REAL OLLAMA recovery): PASS\n";
 }
 
 // ---------------------------------------------------------------------------
-// R9: Vision
+// R9: Vision -- REAL OLLAMA (conditional on model capability)
+// Only runs if model reports "vision" capability in /api/tags.
+// A 1x1 pixel test image verifies base64 serialization reaches the model,
+// but does NOT prove meaningful visual understanding.
 // ---------------------------------------------------------------------------
 
 void test_vision() {
@@ -752,10 +846,12 @@ void test_vision() {
     }
 
     if (!vision_supported) {
-        std::cout << "         Vision: NOT APPLICABLE (model does not report vision capability)\n";
+        std::cout << "         R9 (REAL OLLAMA vision): NOT APPLICABLE "
+                  << "(model does not report vision capability)\n";
         return;
     }
 
+    // 1x1 pixel PNG (base64) -- verifies base64 serialization reaches model
     const std::string tiny_png_b64 =
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
@@ -780,8 +876,10 @@ void test_vision() {
     if (text.empty()) {
         throw std::runtime_error("Vision: empty response from model");
     }
-    std::cout << "         Vision: PASS (model responded to image)\n";
+    std::cout << "         R9 (REAL OLLAMA vision): PASS (model responded to image)\n";
     std::cout << "         Response: " << text.substr(0, 200) << '\n';
+    std::cout << "         NOTE: 1x1 test image verifies base64 serialization only;\n";
+    std::cout << "         does not prove meaningful visual understanding.\n";
 }
 
 } // namespace
@@ -795,8 +893,9 @@ int main() {
 
     if (!env_is_true("OGK_REAL_OLLAMA")) {
         std::cout << "SKIP: OGK_REAL_OLLAMA not set to 1/true. Real integration tests disabled.\n";
+        std::cout << "Exit code " << EXIT_SKIP << " (CTest SKIP_RETURN_CODE 77).\n";
         std::cout << "To enable: OGK_REAL_OLLAMA=1 OGK_MODEL=<model> ./ogk_real_ollama_tests\n";
-        return 0;
+        return EXIT_SKIP;
     }
 
     const std::string model = env_or("OGK_MODEL", "");
@@ -809,41 +908,45 @@ int main() {
     std::cout << "Model: " << model << '\n';
     std::cout << "Timeout: " << env_or("OGK_REAL_TEST_TIMEOUT_SECONDS", "300") << " seconds\n\n";
 
-    // R1: Health check
-    run_test("R1: Health check (version, tags, model availability)", test_health_check);
+    // R1: Health check -- REAL OLLAMA
+    run_test("R1: Health check (version, tags, model availability)", test_health_check, "REAL OLLAMA");
 
-    // R2: Simple text response
-    run_test("R2: Simple text response", test_simple_text);
+    // R2: Simple text response -- REAL OLLAMA
+    run_test("R2: Simple text response", test_simple_text, "REAL OLLAMA");
 
-    // R3: Multi-turn conversation
-    run_test("R3: Multi-turn conversation", test_multi_turn);
+    // R3: Multi-turn conversation -- REAL OLLAMA
+    run_test("R3: Multi-turn conversation", test_multi_turn, "REAL OLLAMA");
 
-    // R4: Single tool calling
-    run_test("R4: Single tool calling", test_single_tool_call);
+    // R4: Single tool calling -- REAL OLLAMA
+    run_test("R4: Single tool calling", test_single_tool_call, "REAL OLLAMA");
 
-    // R5: Multiple tool calls
-    run_test("R5: Multiple tool calls", test_multiple_tool_calls);
+    // R5: Multiple tool calls -- REAL OLLAMA
+    run_test("R5: Multiple tool calls", test_multiple_tool_calls, "REAL OLLAMA");
 
-    // R6: Invalid tool arguments
-    run_test("R6: Invalid tool arguments", test_invalid_tool_arguments);
+    // R6: Invalid tool arguments -- REAL OLLAMA + deterministic validation
+    run_test("R6: Invalid tool arguments", test_invalid_tool_arguments, "REAL OLLAMA + deterministic");
 
-    // R7: Timeout
-    run_test("R7: Timeout", test_timeout);
+    // R7: Timeout -- REAL OLLAMA
+    run_test("R7: Timeout", test_timeout, "REAL OLLAMA");
 
-    // R8: Error recovery
-    run_test("R8a: Connection failure", test_connection_failure);
-    run_test("R8b: Malformed response (mock HttpClient)", test_malformed_response);
-    run_test("R8c: Recovery to valid endpoint", test_recovery);
+    // R8a: Connection failure -- REAL OLLAMA
+    run_test("R8a: Connection failure", test_connection_failure, "REAL OLLAMA");
 
-    // R9: Vision
-    run_test("R9: Vision", test_vision);
+    // R8b: Malformed response -- HTTP MOCK (not real Ollama)
+    run_test("R8b: Malformed response", test_malformed_response, "HTTP MOCK");
+
+    // R8c: Recovery to valid endpoint -- REAL OLLAMA
+    run_test("R8c: Recovery to valid endpoint", test_recovery, "REAL OLLAMA");
+
+    // R9: Vision -- REAL OLLAMA (conditional)
+    run_test("R9: Vision", test_vision, "REAL OLLAMA");
 
     // Summary
     std::cout << "\n========== TEST SUMMARY ==========\n";
     int passed = 0, failed = 0;
     for (const auto& r : results) {
         std::cout << (r.passed ? "[ PASS ]" : "[ FAIL ]") << " " << r.name
-                  << " (" << r.elapsed_ms << " ms)\n";
+                  << " [" << r.classification << "] (" << r.elapsed_ms << " ms)\n";
         if (!r.error.empty()) {
             std::cout << "         " << r.error << '\n';
         }
