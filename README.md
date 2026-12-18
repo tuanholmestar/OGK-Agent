@@ -48,7 +48,66 @@ Optional benchmark example: build with `-DOGK_BUILD_EXAMPLES=ON` and run
 `ogk_compare <baseline_dir> <candidate_dir>` (exit 0 = no regression,
 1 = regression, 2 = error); record and query run history with
 `ogk_history import|list|show|trend|overview|dashboard` (exit 0 = success,
-2 = invalid input, 3 = runtime/database error; `--format json` for CI).
+  2 = invalid input, 3 = runtime/database error; `--format json` for CI).
+
+### WP7.5 / WP7.6 additions
+
+WP7.5 added a second `LLMClient` implementation, `StrataClient`
+(OpenAI-compatible Chat Completions), usable with Cerebras
+(`qwen4-35b-a3b-balanced`) or a self-hosted Strata endpoint. See
+[Cerebras Integration](docs/cerebras-integration.md) for the protocol,
+configuration, supported features, and what is blocked/not verified.
+
+WP7.6 hardened the benchmark evaluators: added `Blocked` evaluation status
+(never counted as PASS), added tool-aware functional predicates
+(`tool_called`, `tool_succeeded`) that require trajectory evidence, and upgraded
+three dataset tasks (`calc-plain`, `write-read-back`, `memory-recall`) from
+keyword-only to functional checks that require the relevant tool to have run.
+Dataset version is now 1.1.0 (all 11 tasks and difficulty distribution preserved).
+
+> Note on local execution: on some hosts, Windows Application Control (Device
+> Guard, WinError 4551) can block execution of freshly built unsigned test
+> binaries even though the build succeeds. GitHub Actions CI (Ubuntu) is the
+> authoritative execution environment. See the handover report for details.
+
+## Backend configuration
+
+OGK-Agent talks to any backend that implements `LLMClient`. Today that is:
+
+- **Ollama** (local, OpenAI-style `/api/chat` via `OllamaClient`), and
+- **Strata / Cerebras** (OpenAI-compatible `/v1/chat/completions` via
+  `StrataClient`). The Cerebras target model is `qwen4-35b-a3b-balanced`.
+
+Environment variables (names are unified with the code):
+
+| Variable | Purpose | Default |
+|----------|---------|--------|
+| `OGK_LLM_PROVIDER` | Provider selector (`ollama`, `strata`, `cerebras`) | (per entry point) |
+| `OGK_CEREBRAS_API_KEY` | Cerebras API key | (none; read from env only) |
+| `OGK_CEREBRAS_BASE_URL` | Cerebras/OpenAI-compatible base origin | see docs |
+| `OGK_CEREBRAS_MODEL` | Model id | `qwen4-35b-a3b-balanced` |
+| `STRATA_API_KEY` | Strata/self-hosted key (if required) | (none) |
+| `OGK_OLLAMA_BASE_URL` | Ollama base URL | `http://localhost:11434` |
+| `OGK_MODEL` | Model tag for Ollama/real tests | (none) |
+
+Never hardcode or commit API keys. The clients read credentials from the
+environment and never log them. See
+[Cerebras Integration](docs/cerebras-integration.md) for the exact client config
+struct and the BLOCKED live-testing status.
+
+## Ollama configuration
+
+Ollama remains supported via `OllamaClient`. Start a server (`ollama serve`), ensure
+the model is installed (`ollama pull <model>`), and set `OGK_OLLAMA_BASE_URL` if
+it is not `http://localhost:11434`. Real-model tests are opt-in.
+
+## Run live model tests
+
+Live provider tests require credentials and a reachable endpoint and are
+opt-in. They are not part of normal CI. If no credential is available, the code
+and mock tests still complete; live items are reported `BLOCKED`/`NOT RUN`. See
+the handover report for the exact commands and for host Application Control
+constraints that may block local execution of unsigned binaries (CI is authoritative).
 
 ## Requirements
 

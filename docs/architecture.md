@@ -67,24 +67,33 @@ remain TBD until their respective phases.
 **Phase 2 - LLM Client & Infrastructure**
 - Generic `LLMClient` interface.
 - `OllamaClient` implementation.
+- `StrataClient` implementation (OpenAI-compatible Chat Completions; used for
+  Cerebras/`qwen4-35b-a3b-balanced` and self-hosted Strata), added in WP7.5.
+  Reuses `HttpClient`/`CurlHttpClient`; no provider logic in AgentLoop/ToolRegistry.
 - Request, response, message, and tool-calling data models.
 - Error types and request validation.
-- Unit and HTTP integration tests.
+- Unit and HTTP integration tests (including a Strata mock integration suite).
+
+**Phase 6 / WP7.6 - Benchmark Evaluator Hardening**
+- `KeywordEvaluator` and `FunctionalEvaluator` (with `tool_called`/`tool_succeeded`
+  trajectory predicates).
+- `EvaluationStatus::Blocked` (distinct from PASS/FAIL/ERROR; never PASS).
+- Batch summary includes `blocked` and exports it to JSON.
 
 The implementation is organized under:
-- `include/ogk/llm/`
-- `src/llm/`
-- `tests/`
+- `include/ogk/llm/`, `src/llm/` (LLM clients)
+- `include/ogk/tools/`, `src/tools/` (tool system)
+- `include/ogk/skills/`, `src/skills/` (skill system)
+- `include/ogk/agent/`, `src/agent/` (agent loop)
+- `include/ogk/harness/`, `src/harness/` (harness/evaluation)
+- `tests/` (unit + mock integration)
 
 The main library target is `ogk_agent`.
 
-### Not implemented yet
+### Diagrams
 
-- Full benchmark and final integration (Phase 6).
-
-Implemented since this list was written: Tool System, Skill System,
-Agent Core/AgentLoop, and Harness & Evaluation (Phase 5,
-`ogk::harness` in `include/ogk/harness/`, `src/harness/`).
-
-These components remain future work and must follow the frozen
-architectural boundaries.
+Mermaid sources live in `docs/diagrams/`:
+- `class-diagram.md`
+- `agent-run-sequence.md`
+- `batch-evaluation-sequence.md`
+- `component-diagram.md`
