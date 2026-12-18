@@ -790,6 +790,79 @@ int main() {
               "backslash escape matches");
     }, passed, failed);
 
+    // ---- WP7.6 tool-aware functional predicates and BLOCKED status ----
+    run_test("WP7.6 tool_called/tool_succeeded require trajectory evidence", []() {
+        FakeEnvironment env;
+        env.files["echo.txt"] = "test-content-123";
+
+        Trajectory trajectory;
+        trajectory.task_id = "f";
+        StepRecord step;
+        step.actions.push_back(ToolActionRecord{"write_file", json::object()});
+        step.tool_results.push_back(
+            ToolResultRecord{"write_file", "{}", ToolResultStatus::Executed, 5});
+        step.actions.push_back(ToolActionRecord{"read_file", json::object()});
+        step.tool_results.push_back(
+            ToolResultRecord{"read_file", "{}", ToolResultStatus::Executed, 4});
+        trajectory.steps.push_back(std::move(step));
+
+        EvaluationContext ctx;
+        ctx.environment = &env;
+        ctx.final_response = "test-content-123";
+        ctx.trajectory = &trajectory;
+
+        auto eval = [&](const std::string& script) {
+            return FunctionalEvaluator().evaluate(
+                make_task("f", EvalType::Functional, script), ctx).status;
+        };
+
+        check(eval("tool_called(\"write_file\")") == EvaluationStatus::Pass, "tool_called write pass");
+        check(eval("tool_succeeded(\"write_file\")") == EvaluationStatus::Pass, "tool_succeeded write pass");
+        check(eval("tool_succeeded(\"read_file\")") == EvaluationStatus::Pass, "tool_succeeded read pass");
+        check(eval("tool_succeeded(\"memory_save\")") == EvaluationStatus::Fail,
+              "tool_succeeded wrong tool is Fail, not Pass");
+        check(eval("tool_called(\"calculator\") && file_equals(\"echo.txt\", \"test-content-123\")") ==
+                  EvaluationStatus::Pass,
+              "tool + file conjunction pass");
+        // The task's old keyword-only false positive: final answer contains the
+        // value but the tool was never used -> must NOT pass.
+        Trajectory no_tools;
+        no_tools.task_id = "f";
+        EvaluationContext ctx_no_tools;
+        ctx_no_tools.environment = &env;
+        ctx_no_tools.final_response = "test-content-123";
+        ctx_no_tools.trajectory = &no_tools;
+        check(FunctionalEvaluator().evaluate(
+                  make_task("f", EvalType::Functional,
+                            "tool_succeeded(\"write_file\") && file_equals(\"echo.txt\", \"test-content-123\")"),
+                  ctx_no_tools).status == EvaluationStatus::Fail,
+              "tool not used must not pass even if content matches");
+    }, passed, failed);
+
+    run_test("WP7.6 tool predicates without trajectory are Error (never Pass)", []() {
+        FakeEnvironment env;
+        env.files["echo.txt"] = "test-content-123";
+        EvaluationContext ctx;
+        ctx.environment = &env;
+        ctx.final_response = "test-content-123";
+        // trajectory intentionally null
+        const auto result = FunctionalEvaluator().evaluate(
+            make_task("f", EvalType::Functional,
+                      "tool_succeeded(\"write_file\") && file_equals(\"echo.txt\", \"test-content-123\")"),
+            ctx);
+        check(result.status == EvaluationStatus::Error,
+              "missing trajectory must be Error, not Pass");
+    }, passed, failed);
+
+    run_test("WP7.6 BLOCKED status is distinct and not Pass/Fail/Error", []() {
+        check(to_string(EvaluationStatus::Blocked) == "BLOCKED", "Blocked string");
+        check(to_string(EvaluationStatus::Pass) == "PASS", "Pass string");
+        check(to_string(EvaluationStatus::Fail) == "FAIL", "Fail string");
+        check(to_string(EvaluationStatus::Error) == "ERROR", "Error string");
+        check(EvaluationStatus::Blocked != EvaluationStatus::Pass, "Blocked != Pass");
+        check(EvaluationStatus::Blocked != EvaluationStatus::Error, "Blocked != Error");
+    }, passed, failed);
+
     run_test("FunctionalEvaluator diagnostics, malformed DSL, and bad_alloc", []() {
         FakeEnvironment env;
         env.files["result.txt"] = "255";

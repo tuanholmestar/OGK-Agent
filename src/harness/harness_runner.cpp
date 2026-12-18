@@ -219,6 +219,7 @@ Trajectory HarnessRunner::run_task(const TaskDefinition& task) {
             EvaluationContext context;
             context.final_response = run_result->final_response;
             context.environment = &environment;
+            context.trajectory = &trajectory;
             evaluation = evaluator->evaluate(task, context);
         } catch (const std::bad_alloc&) {
             throw;

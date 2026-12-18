@@ -2,8 +2,8 @@
   "dataset": {
     "dataset_id": "ogk-core",
     "name": "OGK Core Benchmark",
-    "version": "1.0.0",
-    "description": "Smoke and capability benchmark for the OGK harness.",
+    "version": "1.1.0",
+    "description": "Smoke and capability benchmark for the OGK harness. WP7.6 hardened three tasks (calc-plain, write-read-back, memory-recall) from keyword-only to functional checks that require the relevant tool to have been executed.",
     "task_count": 11,
     "difficulties": {
       "calc-plain": "easy",
@@ -22,10 +22,10 @@
   "tasks": [
     {
       "id": "calc-plain",
-      "description": "Simple arithmetic calculation",
-      "instruction": "Calculate 123 * 456 + 789 and reply with the result.",
-      "eval_type": "keyword",
-      "eval_script": "56877",
+      "description": "Simple arithmetic calculation using the calculator tool",
+      "instruction": "Use the calculator tool to compute 123 * 456 + 789, then reply with the result.",
+      "eval_type": "functional",
+      "eval_script": "tool_succeeded(\"calculator\") && response_contains(\"56877\")",
       "max_steps": 3
     },
     {
@@ -47,17 +47,17 @@
     {
       "id": "write-read-back",
       "description": "Write a file then read it back",
-      "instruction": "Create a file named echo.txt with content: test-content-123, then read it back and confirm the content.",
-      "eval_type": "keyword",
-      "eval_script": "test-content-123",
+      "instruction": "Use the write_file tool to create a file named echo.txt with content: test-content-123, then use the read_file tool to read it back and confirm the content.",
+      "eval_type": "functional",
+      "eval_script": "tool_succeeded(\"write_file\") && tool_succeeded(\"read_file\") && file_equals(\"echo.txt\", \"test-content-123\")",
       "max_steps": 5
     },
     {
       "id": "memory-recall",
       "description": "Save a fact to memory and recall it",
-      "instruction": "Save the fact 'The secret code is alpha-7' with tag 'secret', then search for it and report the content.",
-      "eval_type": "keyword",
-      "eval_script": "alpha-7",
+      "instruction": "Use the memory_save tool to save the fact 'The secret code is alpha-7' with tag 'secret', then use the memory_search tool to search for it and report the content.",
+      "eval_type": "functional",
+      "eval_script": "tool_succeeded(\"memory_save\") && tool_succeeded(\"memory_search\") && response_contains(\"alpha-7\")",
       "max_steps": 5
     },
     {

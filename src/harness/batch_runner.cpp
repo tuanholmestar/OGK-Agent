@@ -253,6 +253,9 @@ BatchSummary compute_batch_summary(const std::vector<Trajectory>& trajectories) 
                 case EvaluationStatus::Error:
                     ++summary.errors;
                     break;
+                case EvaluationStatus::Blocked:
+                    ++summary.blocked;
+                    break;
             }
         } else {
             ++summary.errors;
@@ -307,6 +310,7 @@ nlohmann::json batch_summary_to_json(const BatchSummary& summary) {
     out["passed"] = summary.passed;
     out["failed"] = summary.failed;
     out["errors"] = summary.errors;
+    out["blocked"] = summary.blocked;
     out["overall_success_rate"] = optional_double(summary.overall_success_rate);
     out["evaluable_success_rate"] = optional_double(summary.evaluable_success_rate);
     out["average_task_time_ms"] = optional_double(summary.average_task_time_ms);

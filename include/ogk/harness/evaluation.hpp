@@ -7,10 +7,13 @@
 
 namespace ogk::harness {
 
+class Trajectory;
+
 enum class EvaluationStatus {
     Pass,
     Fail,
-    Error
+    Error,
+    Blocked
 };
 
 [[nodiscard]] std::string to_string(EvaluationStatus status);
@@ -24,6 +27,13 @@ struct EvaluationResult {
 struct EvaluationContext {
     std::string final_response;
     ogk::env::Environment* environment = nullptr;
+
+    // Optional trajectory/tool-call evidence. When null, evaluators that need
+    // tool-use evidence return Error (not PASS/FAIL) so they never silently
+    // accept an answer that did not use a tool. Backwards-compatible: existing
+    // callers that leave this null keep the prior behaviour for predicates
+    // that do not require it.
+    const Trajectory* trajectory = nullptr;
 };
 
 } // namespace ogk::harness

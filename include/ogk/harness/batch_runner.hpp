@@ -19,6 +19,7 @@ struct BatchSummary {
     std::size_t passed = 0;
     std::size_t failed = 0;
     std::size_t errors = 0;
+    std::size_t blocked = 0;
     std::optional<double> overall_success_rate;
     std::optional<double> evaluable_success_rate;
     std::optional<double> average_task_time_ms;

@@ -1,4 +1,5 @@
 #include <ogk/harness/evaluator.hpp>
+#include <ogk/harness/trajectory.hpp>
 
 #include <cctype>
 #include <filesystem>
@@ -48,6 +49,8 @@ struct Node {
         ResponseContains,
         ResponseNotContains,
         ResponseEquals,
+        ToolCalled,
+        ToolSucceeded,
         Not,
         And,
         Or
@@ -223,6 +226,12 @@ private:
             kind = Node::Kind::ResponseNotContains;
         } else if (name == "response_equals") {
             kind = Node::Kind::ResponseEquals;
+        } else if (name == "tool_called") {
+            kind = Node::Kind::ToolCalled;
+            two_args = false;
+        } else if (name == "tool_succeeded") {
+            kind = Node::Kind::ToolSucceeded;
+            two_args = false;
         } else {
             fail("Unsupported function '" + name + "'");
         }
@@ -232,7 +241,9 @@ private:
         expect('(');
         if (kind == Node::Kind::ResponseContains ||
             kind == Node::Kind::ResponseNotContains ||
-            kind == Node::Kind::ResponseEquals) {
+            kind == Node::Kind::ResponseEquals ||
+            kind == Node::Kind::ToolCalled ||
+            kind == Node::Kind::ToolSucceeded) {
             node->argument = parse_string_literal();
         } else {
             node->path = parse_string_literal();
@@ -301,6 +312,10 @@ std::string_view response_predicate_name(Node::Kind kind) {
             return "response_not_contains";
         case Node::Kind::ResponseEquals:
             return "response_equals";
+        case Node::Kind::ToolCalled:
+            return "tool_called";
+        case Node::Kind::ToolSucceeded:
+            return "tool_succeeded";
         default:
             return "";
     }
@@ -323,6 +338,8 @@ std::string describe_node(const Node& node) {
         case Kind::ResponseContains:
         case Kind::ResponseNotContains:
         case Kind::ResponseEquals:
+        case Kind::ToolCalled:
+        case Kind::ToolSucceeded:
             return std::string(response_predicate_name(node.kind)) + "(" + quoted(node.argument) + ")";
         case Kind::Not: {
             const Node& child = *node.children.at(0);
@@ -364,6 +381,8 @@ bool validate_node(const Node& node) {
         case Kind::ResponseContains:
         case Kind::ResponseNotContains:
         case Kind::ResponseEquals:
+        case Kind::ToolCalled:
+        case Kind::ToolSucceeded:
             if (node.argument.empty()) {
                 throw DslError(std::string(response_predicate_name(node.kind)) +
                                " requires a non-empty argument");
@@ -373,22 +392,38 @@ bool validate_node(const Node& node) {
     return false;
 }
 
+bool trajectory_tool_succeeded(const Trajectory* trajectory, const std::string& name) {
+    if (trajectory == nullptr) {
+        return false;
+    }
+    for (const auto& step : trajectory->steps) {
+        for (const auto& result : step.tool_results) {
+            if (result.tool_name == name &&
+                result.status == ToolResultStatus::Executed) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool evaluate_node(const Node& node, const std::string& final_response,
-                   ogk::env::Environment* environment, std::string& failure) {
+                   ogk::env::Environment* environment,
+                   const Trajectory* trajectory, std::string& failure) {
     using Kind = Node::Kind;
     if (node.kind == Kind::And) {
-        if (!evaluate_node(*node.children.at(0), final_response, environment, failure)) {
+        if (!evaluate_node(*node.children.at(0), final_response, environment, trajectory, failure)) {
             return false;
         }
-        return evaluate_node(*node.children.at(1), final_response, environment, failure);
+        return evaluate_node(*node.children.at(1), final_response, environment, trajectory, failure);
     }
     if (node.kind == Kind::Or) {
         std::string left_failure;
-        if (evaluate_node(*node.children.at(0), final_response, environment, left_failure)) {
+        if (evaluate_node(*node.children.at(0), final_response, environment, trajectory, left_failure)) {
             return true;
         }
         std::string right_failure;
-        if (evaluate_node(*node.children.at(1), final_response, environment, right_failure)) {
+        if (evaluate_node(*node.children.at(1), final_response, environment, trajectory, right_failure)) {
             return true;
         }
         failure = left_failure.empty() ? right_failure : left_failure;
@@ -396,7 +431,7 @@ bool evaluate_node(const Node& node, const std::string& final_response,
     }
     if (node.kind == Kind::Not) {
         std::string child_failure;
-        if (evaluate_node(*node.children.at(0), final_response, environment, child_failure)) {
+        if (evaluate_node(*node.children.at(0), final_response, environment, trajectory, child_failure)) {
             failure = "!(" + describe_node(*node.children.at(0)) + ")";
             return false;
         }
@@ -414,6 +449,30 @@ bool evaluate_node(const Node& node, const std::string& final_response,
         case Kind::ResponseEquals:
             result = final_response == node.argument;
             break;
+        case Kind::ToolCalled: {
+            bool called = false;
+            if (trajectory == nullptr) {
+                throw DslError(
+                    "tool_called requires a Trajectory in the EvaluationContext");
+            }
+            for (const auto& step : trajectory->steps) {
+                for (const auto& action : step.actions) {
+                    if (action.tool_name == node.argument) {
+                        called = true;
+                    }
+                }
+            }
+            result = called;
+            break;
+        }
+        case Kind::ToolSucceeded: {
+            if (trajectory == nullptr) {
+                throw DslError(
+                    "tool_succeeded requires a Trajectory in the EvaluationContext");
+            }
+            result = trajectory_tool_succeeded(trajectory, node.argument);
+            break;
+        }
         case Kind::FileExists:
         case Kind::FileNotExists:
         case Kind::FileContains:
@@ -476,6 +535,8 @@ std::string to_string(EvaluationStatus status) {
             return "FAIL";
         case EvaluationStatus::Error:
             return "ERROR";
+        case EvaluationStatus::Blocked:
+            return "BLOCKED";
     }
     return "ERROR";
 }
@@ -519,7 +580,8 @@ EvaluationResult FunctionalEvaluator::evaluate(
         }
         std::string failure;
         const bool passed =
-            evaluate_node(*ast, context.final_response, context.environment, failure);
+            evaluate_node(*ast, context.final_response, context.environment,
+                          context.trajectory, failure);
         if (passed) {
             return EvaluationResult{EvaluationStatus::Pass,
                                     "All functional checks passed", std::nullopt};
