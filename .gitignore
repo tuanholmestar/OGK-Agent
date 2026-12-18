@@ -25,3 +25,10 @@ mock_real_test.log
 real_ollama_results.json
 benchmark_results/
 phase5_results/
+
+# Local build helper scripts/logs (not source)
+build_win.sh
+*.log
+build.log
+ctest.log
+ctest-*.log

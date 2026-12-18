@@ -71,6 +71,7 @@ add_library(ogk_agent
     src/infrastructure/sqlite_memory_store.cpp
     src/llm/llm_errors.cpp
     src/llm/ollama_client.cpp
+    src/llm/strata_client.cpp
     src/skills/skill_front_matter_parser.cpp
     src/skills/skill_injector.cpp
     src/skills/skill_loader.cpp
@@ -377,6 +378,24 @@ if(BUILD_TESTING)
             ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_integration_tests.py
             $<TARGET_FILE:ogk_integration_tests>
+    )
+
+    # Strata (OpenAI-compatible) HTTP Integration Tests
+    add_executable(ogk_strata_integration_tests
+        tests/strata_client_integration_tests.cpp
+    )
+
+    target_link_libraries(ogk_strata_integration_tests
+        PRIVATE
+            ogk_agent
+    )
+
+    add_test(
+        NAME ogk_strata_integration_tests
+        COMMAND
+            ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_integration_tests.py
+            $<TARGET_FILE:ogk_strata_integration_tests>
     )
 
     # Real Ollama integration tests (opt-in: OGK_BUILD_REAL_OLLAMA_TESTS=ON).

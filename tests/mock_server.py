@@ -31,6 +31,10 @@ class MockOllamaHandler(BaseHTTPRequestHandler):
         self.wfile.write(response_body)
 
     def do_POST(self):
+        if self.path == "/v1/chat/completions":
+            self.handle_chat_completions()
+            return
+
         if self.path != "/api/chat":
             self.send_error(404, "Not Found")
             return
@@ -190,6 +194,101 @@ class MockOllamaHandler(BaseHTTPRequestHandler):
             ConnectionAbortedError
         ):
             print("[Mock Server] Client disconnected.")
+
+    def handle_chat_completions(self):
+        content_length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(content_length)
+
+        try:
+            request_data = json.loads(body.decode("utf-8"))
+        except json.JSONDecodeError:
+            self.send_json(400, {"error": "Invalid JSON"})
+            return
+
+        model = request_data.get("model", "strata-mock")
+        print("\n[Mock Server] /v1/chat/completions request:")
+        print(json.dumps(request_data, indent=4, ensure_ascii=False))
+
+        if model == "mock-echo-request":
+            self.send_json(200, {
+                "id": "chatcmpl-mock-echo",
+                "object": "chat.completion",
+                "model": model,
+                "choices": [{
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": json.dumps(request_data, ensure_ascii=False)
+                    },
+                    "finish_reason": "stop"
+                }],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+            })
+            return
+
+        if model == "mock-http-error":
+            self.send_json(500, {"error": {"message": "Internal Server Error"}})
+            return
+
+        if model == "mock-malformed-json":
+            self.send_raw(200, "{ invalid json")
+            return
+
+        if model == "mock-no-choices":
+            self.send_json(200, {"object": "chat.completion", "model": model})
+            return
+
+        if model == "mock-tool-call":
+            self.send_json(200, {
+                "id": "chatcmpl-mock-tool",
+                "object": "chat.completion",
+                "model": model,
+                "choices": [{
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "call_strata_1",
+                            "type": "function",
+                            "function": {
+                                "name": "calculator",
+                                "arguments": json.dumps({"expression": "6*7"})
+                            }
+                        }]
+                    },
+                    "finish_reason": "tool_calls"
+                }],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 7, "total_tokens": 19}
+            })
+            return
+
+        if model == "mock-usage-only":
+            self.send_json(200, {
+                "id": "chatcmpl-mock-usage",
+                "object": "chat.completion",
+                "model": model,
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "strata usage response"},
+                    "finish_reason": "stop"
+                }],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}
+            })
+            return
+
+        # Default: plain text completion with usage.
+        self.send_json(200, {
+            "id": "chatcmpl-mock",
+            "object": "chat.completion",
+            "model": model,
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "Hello from Mock Strata Server!"},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 8, "total_tokens": 18}
+        })
 
     def log_message(self, format, *args):
         print(f"[HTTP] {format % args}")
