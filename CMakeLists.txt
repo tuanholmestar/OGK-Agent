@@ -202,12 +202,19 @@ if(BUILD_TESTING)
 
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
-    # MSYS2/POSIX-style Python (e.g. /ucrt64/bin/python3.exe) needs POSIX paths
-    # ("/d/a/..."), while CMake source/target paths on Windows are Windows-style
-    # ("D:/a/..."). When the interpreter is POSIX-style, convert Windows paths
-    # to MSYS2 form so CTest can open scripts and execute binaries. Under native
-    # Windows (MSVC) or non-MSYS environments the paths are left untouched.
+    # MSYS2 needs POSIX paths ("/d/a/..."), while CMake source/target paths on
+    # Windows are Windows-style ("D:/a/..."). Detect MSYS2 either by a POSIX-style
+    # Python interpreter or by the MSYSTEM environment (the CI configures/runs
+    # under the msys2 shell). Convert Windows script paths to MSYS2 form so CTest
+    # can open them. Under native Windows (MSVC) or plain Linux, paths are kept.
+    set(ogk_msys_paths OFF)
     if(Python3_EXECUTABLE MATCHES "^/")
+        set(ogk_msys_paths ON)
+    elseif(DEFINED ENV{MSYSTEM} AND NOT "$ENV{MSYSTEM}" STREQUAL "")
+        set(ogk_msys_paths ON)
+    endif()
+
+    if(ogk_msys_paths)
         function(ogk_to_msys_path out_var input_path)
             file(TO_CMAKE_PATH "${input_path}" _win_path)
             if(_win_path MATCHES "^([A-Za-z]):/(.*)$")
