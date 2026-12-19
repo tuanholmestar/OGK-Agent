@@ -821,9 +821,26 @@ int main() {
         check(eval("tool_succeeded(\"read_file\")") == EvaluationStatus::Pass, "tool_succeeded read pass");
         check(eval("tool_succeeded(\"memory_save\")") == EvaluationStatus::Fail,
               "tool_succeeded wrong tool is Fail, not Pass");
-        check(eval("tool_called(\"calculator\") && file_equals(\"echo.txt\", \"test-content-123\")") ==
+        check(eval("tool_called(\"read_file\") && file_equals(\"echo.txt\", \"test-content-123\")") ==
                   EvaluationStatus::Pass,
               "tool + file conjunction pass");
+        // A tool that was called but FAILED must not satisfy tool_succeeded.
+        Trajectory failing;
+        failing.task_id = "f";
+        StepRecord failing_step;
+        failing_step.actions.push_back(ToolActionRecord{"write_file", json::object()});
+        failing_step.tool_results.push_back(
+            ToolResultRecord{"write_file", "{}", ToolResultStatus::Failed, 5});
+        failing.steps.push_back(std::move(failing_step));
+        EvaluationContext ctx_failing;
+        ctx_failing.environment = &env;
+        ctx_failing.final_response = "test-content-123";
+        ctx_failing.trajectory = &failing;
+        check(FunctionalEvaluator().evaluate(
+                  make_task("f", EvalType::Functional,
+                            "tool_succeeded(\"write_file\") && file_equals(\"echo.txt\", \"test-content-123\")"),
+                  ctx_failing).status == EvaluationStatus::Fail,
+              "called-but-failed tool must not pass");
         // The task's old keyword-only false positive: final answer contains the
         // value but the tool was never used -> must NOT pass.
         Trajectory no_tools;

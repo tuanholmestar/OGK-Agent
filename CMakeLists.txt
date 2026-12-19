@@ -159,6 +159,7 @@ if(OGK_BUILD_CPP26_TEST)
 endif()
 
 option(OGK_BUILD_REAL_OLLAMA_TESTS "Build real Ollama integration tests (opt-in, requires OGK_REAL_OLLAMA=1)" OFF)
+option(OGK_BUILD_REAL_CEREBRAS_TESTS "Build live Cerebras integration tests (opt-in, requires OGK_REAL_CEREBRAS=1 and a credential)" OFF)
 
 option(OGK_BUILD_EXAMPLES "Build benchmark examples" OFF)
 if(OGK_BUILD_EXAMPLES)
@@ -420,6 +421,30 @@ if(BUILD_TESTING)
         )
 
         set_tests_properties(ogk_real_ollama_tests PROPERTIES
+            SKIP_RETURN_CODE 77
+        )
+    endif()
+
+    # Live Cerebras integration tests (opt-in: OGK_BUILD_REAL_CEREBRAS_TESTS=ON).
+    # Opt-in only, never mandatory in CI, and skips (exit 77) unless
+    # OGK_REAL_CEREBRAS=1 and a credential/endpoint are configured. Requires a
+    # verified Cerebras contract before a real run.
+    if(OGK_BUILD_REAL_CEREBRAS_TESTS)
+        add_executable(ogk_real_cerebras_tests
+            tests/real/real_cerebras_tests.cpp
+        )
+
+        target_link_libraries(ogk_real_cerebras_tests
+            PRIVATE
+                ogk_agent
+        )
+
+        add_test(
+            NAME ogk_real_cerebras_tests
+            COMMAND $<TARGET_FILE:ogk_real_cerebras_tests>
+        )
+
+        set_tests_properties(ogk_real_cerebras_tests PROPERTIES
             SKIP_RETURN_CODE 77
         )
     endif()
