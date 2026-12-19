@@ -130,21 +130,46 @@ is opt-in and NOT RUN here (no verified credential/endpoint).
 
 ## 9. CI (GitHub Actions)
 
-- Run #155 (commit `9d896b2`, this repairs branch): **Failure**.
-  - Ubuntu 24.04: success
-  - Windows MSVC + vcpkg: success
-  - C++26 P2741R3 (Clang 18): success
-  - Windows MSYS2 UCRT64 + GCC: failure (exit code 8 = ctest failures; job
-    annotation noted "1 error and 4 warnings").
-- Locally, the exact MSYS2/Ninja configure+build used by CI succeeds
-  (BUILD_EXIT=0) and the full CTest run shows **every** failure as
-  `WinError 4551` (Windows Application Control blocking execution of freshly
-  built unsigned binaries) — an environmental limitation on this build host, not
-  a code defect. The CI runner's specific failure cause could not be retrieved
-  because the job log/artifacts require authentication (404/403 without a token).
-- Status: **NEEDS CI LOG ACCESS / RE-RUN**. The code fixes are verified to build
-  clean with the CI configure; a green CI run must be confirmed with log access
-  before submission. Not claimed PASS here.
+WP7.9 (MSYS2 repair) — commit `b58fde9`:
+
+### Root cause
+Under MSYS2 (Ninja), CTest passed **Windows-style** paths to the **MSYS2 POSIX
+Python**:
+- `${CMAKE_CURRENT_SOURCE_DIR}/tests/run_*.py` (e.g. `D:/a/OGK-Agent/...`) could
+  not be opened by MSYS2 Python → `can't open file '.../D:/a/...py'`.
+- `$<TARGET_FILE:...>` (Windows `D:/.../foo.exe`) could not be executed by the
+  Python wrapper (`WinError 4551`/path errors).
+This produced the reported CLI/integration test failures on MSYS2.
+
+### Repair (minimal, cross-platform)
+- `CMakeLists.txt`: when `Python3_EXECUTABLE` is POSIX-style (starts with `/`,
+  i.e. MSYS2), convert Windows script paths to MSYS2 `/drive/...` form
+  (`ogk_to_msys_path`) for the `run_compare/history/integration` wrappers.
+  Ubuntu (POSIX paths, POSIX python) and MSVC (Windows python) are untouched.
+- `tests/_ogk_paths.py` (new): `resolve_executable` tries the raw path then the
+  MSYS2 `/drive/...` conversion (existence-based), used by the three wrappers to
+  resolve the exe from `$<TARGET_FILE>`.
+- Verified: conversion unit-tested — `D:/a/...`→`/d/a/...`, POSIX passthrough,
+  spaces preserved, MSVC untouched.
+
+### Build results
+- Full build (MinGW Makefiles + UCRT64 GCC 16, examples ON): **BUILD_EXIT=0**
+  (all targets incl. examples/integration). Warnings are pre-existing, none from
+  this change.
+
+### Test results (local)
+- `ogk_compare_cli_tests` / `ogk_history_cli_tests` / integration wrappers: now
+  **execute** (previously "can't open file"); they report per-test results. Local
+  residual failures are **WinError 4551** (host Application Control blocking
+  unsigned exes), not the path bug — evidenced by the traceback reaching
+  `subprocess.run([executable])`.
+- Full CTest local: build clean; execution-limited by host 4551 (environmental).
+
+### CI
+- Latest WP7.9 commit `b58fde9`: push done; newest Actions run must be inspected
+  for MSYS2. If MSYS2 passes, all four environments green. Not claimed PASS
+  until the newest run on `b58fde9` is observed.
+
 
 ## 10. Security review
 

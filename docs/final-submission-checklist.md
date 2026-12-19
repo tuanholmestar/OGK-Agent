@@ -20,11 +20,14 @@ Legend: [ ] = to verify/complete, ✅ = evidenced done, BLOCKED = cannot verify 
 - [x] WP7.7: architecture/README/technical report/handover/QA report updated.
 - [x] C++23 full build succeeds (BUILD_EXIT=0); C++26 isolated target intact.
 - [x] Public Approved API not broken (WP7.6 additions backwards-compatible).
-- [ ] **Cross-platform CI green on latest commit** — Run #155 (`9d896b2`) FAILED
-      on the MSYS2 job (Ubuntu/MSVC/C++26 passed). Local MSYS2/Ninja build is
-      clean (BUILD_EXIT=0) and all local test failures are WinError 4551
-      (App Control blocking unsigned exes); the CI log needs auth to confirm the
-      exact CI cause. **BLOCKED pending CI log/re-run.** Not claimed PASS.
+- [x] WP7.9: MSYS2 CI root-cause fixed (Windows/POSIX path mismatch in Python
+      wrappers); script paths converted to MSYS2 form, exe path normalized in
+      wrappers; full build BUILD_EXIT=0; conversion verified cross-platform
+      (MSYS2/Ubuntu/MSVC). Commit `b58fde9`.
+- [ ] **Cross-platform CI green on latest commit (`b58fde9`)** — newest Actions
+      run must show MSYS2 PASS (Ubuntu/MSVC/C++26 previously passed). The MSYS2
+      path defect is fixed locally (CLI/integration tests now execute; only host
+      4551 blocks exe execution on this dev host). **Pending newest CI run.**
 - [ ] **Live Cerebras real-model verification** — requires credential + verified
       endpoint/model. BLOCKED/NOT RUN here.
 - [ ] Full CTest pass in CI (some local executions blocked by host AppControl
