@@ -24,10 +24,13 @@ Legend: [ ] = to verify/complete, ✅ = evidenced done, BLOCKED = cannot verify 
       wrappers); script paths converted to MSYS2 form, exe path normalized in
       wrappers; full build BUILD_EXIT=0; conversion verified cross-platform
       (MSYS2/Ubuntu/MSVC). Commit `b58fde9`.
-- [ ] **Cross-platform CI green on latest commit (`b58fde9`)** — newest Actions
-      run must show MSYS2 PASS (Ubuntu/MSVC/C++26 previously passed). The MSYS2
-      path defect is fixed locally (CLI/integration tests now execute; only host
-      4551 blocks exe execution on this dev host). **Pending newest CI run.**
+- [x] WP7.9: MSYS2 CI root-cause fixed (Windows/POSIX path mismatch in Python
+      wrappers); script paths converted to MSYS2 form (POSIX python OR MSYSTEM),
+      exe path normalized in wrappers; full build BUILD_EXIT=0; conversion
+      verified cross-platform. Commits `b58fde9`, `6447a56`.
+- [x] **Cross-platform CI green on latest commit (`6447a56`)** — Run #157
+      (https://github.com/tuanholmestar/OGK-Agent/actions/runs/50473418790) SUCCESS:
+      MSYS2 PASS, Ubuntu PASS, MSVC PASS, C++26 PASS.
 - [ ] **Live Cerebras real-model verification** — requires credential + verified
       endpoint/model. BLOCKED/NOT RUN here.
 - [ ] Full CTest pass in CI (some local executions blocked by host AppControl

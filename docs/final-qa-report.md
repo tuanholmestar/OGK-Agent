@@ -166,9 +166,15 @@ This produced the reported CLI/integration test failures on MSYS2.
 - Full CTest local: build clean; execution-limited by host 4551 (environmental).
 
 ### CI
-- Latest WP7.9 commit `b58fde9`: push done; newest Actions run must be inspected
-  for MSYS2. If MSYS2 passes, all four environments green. Not claimed PASS
-  until the newest run on `b58fde9` is observed.
+- Run #157 (commit `6447a56`, MSYSTEM-gated conversion): **SUCCESS**.
+  - Windows MSYS2 UCRT64 + GCC: PASS
+  - Ubuntu 24.04: PASS
+  - Windows MSVC + vcpkg: PASS
+  - C++26 P2741R3 (Clang 18): PASS
+- Run URL: https://github.com/tuanholmestar/OGK-Agent/actions/runs/50473418790
+- Earlier run #156 (`bfacc23`, POSIX-python-only gate) failed MSYS2 because MSYS2's
+  CMake reported a Windows-style Python path so the conversion did not trigger;
+  the MSYSTEM-gated conversion fixed it.
 
 
 ## 10. Security review
