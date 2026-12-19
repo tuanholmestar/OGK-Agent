@@ -14,7 +14,7 @@ struct StrataClientConfig {
     std::string base_url;
     std::string chat_completions_path = "/v1/chat/completions";
     std::string model;
-    std::string api_key_env = "STRATA_API_KEY";
+    std::string api_key_env = "OGK_CEREBRAS_API_KEY";
     bool api_key_required = true;
     int connect_timeout_seconds = 10;
     int request_timeout_seconds = 300;

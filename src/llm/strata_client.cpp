@@ -62,7 +62,7 @@ std::string trim_trailing_slashes(std::string value) {
     return value;
 }
 
-std::string normalize_origin(const std::string& base_url) {
+std::string normalize_base_url(const std::string& base_url) {
     if (base_url.empty()) {
         return {};
     }
@@ -73,26 +73,41 @@ std::string normalize_origin(const std::string& base_url) {
         return {};
     }
 
-    const std::string scheme = https ? "https://" : "http://";
-    std::string authority = base_url.substr(scheme.size());
-    authority = trim_trailing_slashes(authority);
+    std::string value = trim_trailing_slashes(base_url);
 
-    if (authority.empty() ||
-        authority.find('/') != std::string::npos ||
-        authority.find('?') != std::string::npos ||
-        authority.find('#') != std::string::npos ||
-        authority.find('@') != std::string::npos) {
+    if (value.find('?') != std::string::npos ||
+        value.find('#') != std::string::npos ||
+        value.find('@') != std::string::npos) {
         return {};
     }
 
-    for (const char ch : authority) {
+    for (const char ch : value) {
         const auto code = static_cast<unsigned char>(ch);
         if (std::isspace(code) || ch == '\0' || ch == '\r' || ch == '\n') {
             return {};
         }
     }
 
-    return scheme + authority;
+    return value;
+}
+
+// Join an optional base URL/prefix with the chat-completions path without
+// duplicating path segments. Accepts either a bare origin (http://host) or a
+// prefix that already includes an API path (e.g. https://host/v1). If the base
+// already ends with the full chat path it is used as-is; if the base ends with
+// "/v1" and the path starts with "/v1/", the duplicate is collapsed; otherwise
+// the path is appended to the trimmed base.
+std::string join_endpoint(const std::string& base_url, const std::string& path) {
+    const std::string base = trim_trailing_slashes(base_url);
+    if (base.size() >= path.size() &&
+        base.compare(base.size() - path.size(), path.size(), path) == 0) {
+        return base;
+    }
+    if (base.size() > 3 && base.compare(base.size() - 3, 3, "/v1") == 0 &&
+        path.rfind("/v1/", 0) == 0) {
+        return base + path.substr(3); // drop the duplicated "/v1"
+    }
+    return base + path;
 }
 
 const char* role_to_string(MessageRole role)
@@ -222,27 +237,24 @@ json serialize_request(
         body["tool_choice"] = "auto";
     }
 
-    json options = json::object();
+    // OpenAI-compatible Chat Completions places sampling/limit fields at the
+    // top level of the request (not under an "options" object). Only fields the
+    // client can map are emitted; Ollama-only options (e.g. num_ctx) are
+    // intentionally omitted rather than mis-mapped.
     if (request.options.temperature) {
-        options["temperature"] = *request.options.temperature;
+        body["temperature"] = *request.options.temperature;
     }
     if (request.options.max_tokens) {
-        options["max_tokens"] = *request.options.max_tokens;
+        body["max_tokens"] = *request.options.max_tokens;
     }
     if (request.options.top_p) {
-        options["top_p"] = *request.options.top_p;
+        body["top_p"] = *request.options.top_p;
     }
     if (request.options.seed) {
-        options["seed"] = *request.options.seed;
+        body["seed"] = *request.options.seed;
     }
     if (!request.options.stop.empty()) {
-        options["stop"] = request.options.stop;
-    }
-    // num_ctx and seed-style Ollama-only options have no OpenAI equivalent;
-    // they are intentionally omitted rather than mis-mapped.
-
-    if (!options.empty()) {
-        body["options"] = std::move(options);
+        body["stop"] = request.options.stop;
     }
 
     return body;
@@ -506,11 +518,12 @@ StrataClient::StrataClient(
         throw InvalidRequestError("Strata model must not be empty");
     }
 
-    config_.base_url = normalize_origin(config_.base_url);
+    config_.base_url = normalize_base_url(config_.base_url);
     if (config_.base_url.empty()) {
         throw InvalidRequestError(
-            "Strata base_url must be an origin (http://host[:port] or "
-            "https://host[:port]) without path, query, fragment, or credentials"
+            "Strata base_url must be an http(s) URL (origin such as "
+            "http://host[:port] or a prefix such as https://host/v1) without "
+            "query, fragment, or credentials"
         );
     }
 
@@ -576,8 +589,7 @@ ChatResponse StrataClient::chat(const ChatRequest& request)
         );
     }
 
-    const std::string url =
-        config_.base_url + config_.chat_completions_path;
+    const std::string url = join_endpoint(config_.base_url, config_.chat_completions_path);
 
     const std::string request_body =
         serialize_request(request, config_).dump();

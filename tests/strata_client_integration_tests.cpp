@@ -116,9 +116,10 @@ void test_request_serialization()
     check(parsed["tools"].is_array() && parsed["tools"].size() == 1, "tools should be serialized");
     check(parsed["tools"][0]["type"] == "function", "tool type should be function");
     check(parsed["tools"][0]["function"]["name"] == "calculator", "tool name mismatch");
-    check(parsed.contains("options"), "options should be serialized");
-    check(parsed["options"]["temperature"] == 0.25, "temperature should map to options.temperature");
-    check(parsed["options"]["max_tokens"] == 64, "max_tokens should map to options.max_tokens");
+    // OpenAI-compatible: sampling/limit fields are top-level, not under "options".
+    check(!parsed.contains("options"), "no 'options' wrapper should be emitted");
+    check(parsed["temperature"] == 0.25, "temperature should be a top-level field");
+    check(parsed["max_tokens"] == 64, "max_tokens should be a top-level field");
 }
 
 // Test 3: Tool call parsing (OpenAI tool_calls shape).
@@ -251,6 +252,47 @@ void test_missing_api_key()
     check(threw, "expected InvalidRequestError when API key missing");
 }
 
+// Test: base URL with a /v1 prefix does not double the /v1 segment, and a
+// trailing slash on the origin is tolerated. Uses the echo mock at
+// /v1/chat/completions with path /chat/completions and base .../v1/.
+void test_base_url_path_no_double_v1()
+{
+    StrataClientConfig config = create_config("mock-echo-request");
+    const char* base = std::getenv("OGK_TEST_BASE_URL");
+    std::string origin = base ? base : "http://127.0.0.1:8000";
+    config.base_url = origin + "/v1/"; // trailing slash should be trimmed
+    config.chat_completions_path = "/chat/completions";
+    StrataClient client(config);
+
+    ChatRequest request;
+    request.messages.push_back(user_message("hi"));
+    const ChatResponse response = client.chat(request);
+    const std::string echoed = get_response_text(response);
+    check(!echoed.empty(), "expected an echoed response through /v1 prefix");
+    json parsed = json::parse(echoed);
+    check(parsed["model"] == "mock-echo-request", "model mismatch through /v1 prefix");
+}
+
+// Test: empty API key string is rejected when required (no silent empty key).
+void test_empty_api_key_rejected()
+{
+    bool threw = false;
+    try {
+        StrataClientConfig config;
+        config.base_url = "http://127.0.0.1:1";
+        config.model = "m";
+        config.api_key_required = true;
+        config.api_key_env = "OGK_TEST_EMPTY_KEY";
+        // Set an empty value portably (MinGW provides putenv via <cstdlib>).
+        ::putenv(const_cast<char*>("OGK_TEST_EMPTY_KEY="));
+        (void)StrataClient(config);
+    }
+    catch (const InvalidRequestError&) {
+        threw = true;
+    }
+    check(threw, "expected InvalidRequestError when API key is empty");
+}
+
 } // namespace
 
 int main()
@@ -264,6 +306,8 @@ int main()
     run_test("Strata usage mapping", test_usage_mapping);
     run_test("Strata constructor validation", test_constructor_validation);
     run_test("Strata missing API key", test_missing_api_key);
+    run_test("Strata base URL /v1 prefix does not double /v1", test_base_url_path_no_double_v1);
+    run_test("Strata empty API key rejected", test_empty_api_key_rejected);
 
     std::cout << "\n==============================\n";
     std::cout << "Total: " << total_tests << ", Failed: " << failed_tests << '\n';
