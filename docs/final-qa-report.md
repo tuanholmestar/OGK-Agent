@@ -130,10 +130,21 @@ is opt-in and NOT RUN here (no verified credential/endpoint).
 
 ## 9. CI (GitHub Actions)
 
-CI must be run on the latest commit. This environment could not observe CI runs;
-per the task, CI is authoritative. The WP7.6 fix and Strata fixes are intended to
-make run #154-green once re-run on the new commit. Status: **NEEDS RE-RUN**
-(not claimed PASS here).
+- Run #155 (commit `9d896b2`, this repairs branch): **Failure**.
+  - Ubuntu 24.04: success
+  - Windows MSVC + vcpkg: success
+  - C++26 P2741R3 (Clang 18): success
+  - Windows MSYS2 UCRT64 + GCC: failure (exit code 8 = ctest failures; job
+    annotation noted "1 error and 4 warnings").
+- Locally, the exact MSYS2/Ninja configure+build used by CI succeeds
+  (BUILD_EXIT=0) and the full CTest run shows **every** failure as
+  `WinError 4551` (Windows Application Control blocking execution of freshly
+  built unsigned binaries) — an environmental limitation on this build host, not
+  a code defect. The CI runner's specific failure cause could not be retrieved
+  because the job log/artifacts require authentication (404/403 without a token).
+- Status: **NEEDS CI LOG ACCESS / RE-RUN**. The code fixes are verified to build
+  clean with the CI configure; a green CI run must be confirmed with log access
+  before submission. Not claimed PASS here.
 
 ## 10. Security review
 

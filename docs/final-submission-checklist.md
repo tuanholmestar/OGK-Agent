@@ -20,8 +20,11 @@ Legend: [ ] = to verify/complete, ✅ = evidenced done, BLOCKED = cannot verify 
 - [x] WP7.7: architecture/README/technical report/handover/QA report updated.
 - [x] C++23 full build succeeds (BUILD_EXIT=0); C++26 isolated target intact.
 - [x] Public Approved API not broken (WP7.6 additions backwards-compatible).
-- [ ] **Cross-platform CI green on latest commit** — requires GitHub Actions run
-      on the final push (this environment cannot observe CI). BLOCKED pending run.
+- [ ] **Cross-platform CI green on latest commit** — Run #155 (`9d896b2`) FAILED
+      on the MSYS2 job (Ubuntu/MSVC/C++26 passed). Local MSYS2/Ninja build is
+      clean (BUILD_EXIT=0) and all local test failures are WinError 4551
+      (App Control blocking unsigned exes); the CI log needs auth to confirm the
+      exact CI cause. **BLOCKED pending CI log/re-run.** Not claimed PASS.
 - [ ] **Live Cerebras real-model verification** — requires credential + verified
       endpoint/model. BLOCKED/NOT RUN here.
 - [ ] Full CTest pass in CI (some local executions blocked by host AppControl
