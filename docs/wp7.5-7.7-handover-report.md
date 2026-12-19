@@ -80,10 +80,14 @@ Details and trade-offs vs Kaggle/Strata: `docs/cerebras-integration.md`.
 - **Live Cerebras/Strata real-model run: BLOCKED / NOT RUN** (no live credential
   or verified endpoint available in this environment). The client is implemented
   and mock-verified (§8), but mock success is not presented as real-model proof.
-- `ogk_strata_integration_tests` (mock): **PASS 9/9** (happy path + usage,
-  request serialization, tool-call parsing, HTTP 500 -> ApiError, malformed JSON
-  -> ResponseParseError, missing choices -> ResponseParseError, usage mapping,
-  constructor validation, missing API key).
+  A separate opt-in live target `ogk_real_cerebras_tests` was added (skips 77
+  unless `OGK_REAL_CEREBRAS=1` + credential/endpoint); it compiles and never runs
+  in normal CI.
+- `ogk_strata_integration_tests` (mock): **PASS** (happy path + usage, request
+  serialization with top-level params, `/v1`-prefix no-double-append, tool-call
+  parsing, HTTP 500 -> ApiError, malformed JSON -> ResponseParseError, missing
+  choices -> ResponseParseError, usage mapping, constructor validation, missing
+  and empty API key).
 
 ## 8. Ollama Compatibility
 
@@ -99,6 +103,11 @@ switching between Cerebras/Strata/Ollama.
   (backwards-compatible; null -> tool predicates yield **Error**, never PASS).
 - Added DSL predicates `tool_called(name)` and `tool_succeeded(name)` backed by
   the trajectory; wired the trajectory into `HarnessRunner`.
+- **Repair (post-CI-observation):** the WP7.6 conjunction test asserted
+  `tool_called("calculator")` while the trajectory contained only
+  `write_file`/`read_file`. Fixed the assertion to `tool_called("read_file")` and
+  added a negative test: a tool called but with `ToolResultStatus::Failed` must
+  not satisfy `tool_succeeded`. Evaluator logic was not changed to force a pass.
 - Upgraded three dataset tasks (dataset 1.1.0; all 11 tasks and difficulty
   distribution preserved):
   - `calc-plain`: now `tool_succeeded("calculator") && response_contains("56877")`

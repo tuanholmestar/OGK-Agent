@@ -97,20 +97,25 @@ object); a null arguments value becomes an empty object.
 
 The API key is read from an environment variable at construction time:
 
-- Default variable: `STRATA_API_KEY` (configurable via `api_key_env`).
+- Default variable: `OGK_CEREBRAS_API_KEY` (configurable via `api_key_env`, e.g.
+  set `api_key_env = "STRATA_API_KEY"` for a self-hosted endpoint that uses that name).
 - If `api_key_required` is true and the variable is unset/empty, the constructor
-  throws `InvalidRequestError`. There is no hardcoded fallback.
+  throws `InvalidRequestError`. There is no hardcoded fallback and no silent
+  fallback to a different variable.
 - The key is held in memory only and is never logged.
 
-Environment variables used by the integration/CLI layer:
+Environment variables used by the integration/live-test layer:
 
 | Variable | Purpose |
 |----------|---------|
-| `OGK_LLM_PROVIDER` | Provider selector (`ollama`, `strata`, or `cerebras`) |
-| `OGK_CEREBRAS_API_KEY` | Cerebras API key |
-| `OGK_CEREBRAS_BASE_URL` | Cerebras base URL (defaults documented in §6) |
+| `OGK_CEREBRAS_API_KEY` | Cerebras API key (default `api_key_env`) |
+| `OGK_CEREBRAS_BASE_URL` | Cerebras base URL/prefix (e.g. `https://api.cerebras.ai/v1`) |
 | `OGK_CEREBRAS_MODEL` | Model id (default `qwen4-35b-a3b-balanced`) |
-| `STRATA_API_KEY` | Strata/self-hosted API key (if the endpoint requires one) |
+| `STRATA_API_KEY` | Alternative key name if you set `api_key_env` to it (self-hosted) |
+
+> **Provider selection:** there is no `OGK_LLM_PROVIDER` factory/composition root;
+> it is **not implemented**. Construct `OllamaClient` or `StrataClient` directly
+> in your code/example and pass it to the agent.
 
 Do not pass API keys through chat or commit them. Use a secret manager or an
 environment set by the deployment.
@@ -163,11 +168,10 @@ that a real provider supports tool calling, vision, or any specific field.
 
 ## 6. Configuration examples
 
-Cerebras (OpenAI-compatible base URL) — **confirm the exact base URL and that the
-model id is valid for your account/plan before relying on it**:
+Cerebras (OpenAI-compatible base URL or prefix) — **confirm the exact base URL
+and that the model id is valid for your account/plan before relying on it**:
 
 ```bat
-set OGK_LLM_PROVIDER=strata
 set OGK_CEREBRAS_API_KEY=<your-key>
 set OGK_CEREBRAS_BASE_URL=https://api.cerebras.ai/v1
 set OGK_CEREBRAS_MODEL=qwen4-35b-a3b-balanced
@@ -176,17 +180,20 @@ set OGK_CEREBRAS_MODEL=qwen4-35b-a3b-balanced
 Self-hosted Strata/Ollama-style endpoint:
 
 ```bat
-set OGK_LLM_PROVIDER=strata
-set STRATA_API_KEY=<key-if-required>
+set OGK_CEREBRAS_API_KEY=<key-if-required>
 set OGK_CEREBRAS_BASE_URL=http://localhost:11434/v1
 set OGK_CEREBRAS_MODEL=qwen4-35b-a3b-balanced
 ```
 
-The exact Cerebras base URL/path and model availability must be confirmed against
-current Cerebras documentation/account; this repository does not hardcode them
-and will not guess. If the endpoint differs, set `OGK_CEREBRAS_BASE_URL` to the
-verified origin (the client appends `/v1/chat/completions` by default, or set
-`chat_completions_path`).
+The client accepts either a bare origin (`https://api.cerebras.ai`) or a prefix
+that already includes `/v1`; it appends `/chat/completions` (or the configured
+`chat_completions_path`) without duplicating a trailing path segment, so
+`.../v1` does not become `.../v1/v1/...`.
+
+These variables are read by a `StrataClient` you construct (there is no
+`OGK_LLM_PROVIDER` factory; see §3). The exact Cerebras base URL/path and model
+availability must be confirmed against current Cerebras documentation/account;
+this repository does not hardcode them and will not guess.
 
 ---
 

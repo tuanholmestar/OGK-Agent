@@ -82,13 +82,20 @@ Environment variables (names are unified with the code):
 
 | Variable | Purpose | Default |
 |----------|---------|--------|
-| `OGK_LLM_PROVIDER` | Provider selector (`ollama`, `strata`, `cerebras`) | (per entry point) |
-| `OGK_CEREBRAS_API_KEY` | Cerebras API key | (none; read from env only) |
-| `OGK_CEREBRAS_BASE_URL` | Cerebras/OpenAI-compatible base origin | see docs |
+| `OGK_CEREBRAS_API_KEY` | API key read by `StrataClient` (its `api_key_env`) | (none; read from env only) |
+| `OGK_CEREBRAS_BASE_URL` | Cerebras/OpenAI-compatible base URL or prefix (e.g. `https://api.cerebras.ai/v1`) | see docs |
 | `OGK_CEREBRAS_MODEL` | Model id | `qwen4-35b-a3b-balanced` |
-| `STRATA_API_KEY` | Strata/self-hosted key (if required) | (none) |
+| `STRATA_API_KEY` | Alternative key name if you override `StrataClientConfig::api_key_env` | (none) |
 | `OGK_OLLAMA_BASE_URL` | Ollama base URL | `http://localhost:11434` |
 | `OGK_MODEL` | Model tag for Ollama/real tests | (none) |
+
+> **Provider selection:** There is no provider factory or composition root that
+> switches backend via `OGK_LLM_PROVIDER`. That variable is **not implemented**.
+> To use a backend, construct the corresponding client (`OllamaClient` or
+> `StrataClient`) in your own code / example and pass it to the agent. The
+> `StrataClient` reads its key from the env var named by
+> `StrataClientConfig::api_key_env` (default `OGK_CEREBRAS_API_KEY`; override to
+> `STRATA_API_KEY` for self-hosted if you prefer).
 
 Never hardcode or commit API keys. The clients read credentials from the
 environment and never log them. See

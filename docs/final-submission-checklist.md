@@ -1,0 +1,60 @@
+# Final Submission Checklist — OGK-Agent
+
+Branch: `feature/wp7.5-7.7-completion`
+Deadline: 10/01/2027 (internal freeze 03/01/2027).
+
+Legend: [ ] = to verify/complete, ✅ = evidenced done, BLOCKED = cannot verify here.
+
+## Mandatory (per assignment)
+
+- [x] WP7.5: second LLMClient implementation (StrataClient) over the frozen
+      `LLMClient` interface; OllamaClient intact. (code + mock tests)
+- [x] WP7.5: request/response/tool/usage mapping + error mapping; mock-verified.
+- [x] WP7.5: no API key hardcoded/committed/logged; env-only.
+- [x] WP7.6: `Blocked` status distinct from PASS/FAIL/ERROR; never PASS.
+- [x] WP7.6: `tool_called`/`tool_succeeded` via trajectory; missing trajectory ->
+      Error (not PASS); called-but-failed -> Fail.
+- [x] WP7.6: dataset 11 tasks preserved (5 Easy/4 Medium/2 Hard); three tasks
+      upgraded to functional tool-verified checks (dataset 1.1.0).
+- [x] WP7.7: four Mermaid diagrams matching source.
+- [x] WP7.7: architecture/README/technical report/handover/QA report updated.
+- [x] C++23 full build succeeds (BUILD_EXIT=0); C++26 isolated target intact.
+- [x] Public Approved API not broken (WP7.6 additions backwards-compatible).
+- [ ] **Cross-platform CI green on latest commit** — requires GitHub Actions run
+      on the final push (this environment cannot observe CI). BLOCKED pending run.
+- [ ] **Live Cerebras real-model verification** — requires credential + verified
+      endpoint/model. BLOCKED/NOT RUN here.
+- [ ] Full CTest pass in CI (some local executions blocked by host AppControl
+      4551). CI authoritative.
+
+## Suggested
+
+- [ ] Live Cerebras smoke test via `ogk_real_cerebras_tests` (opt-in) with real key.
+- [ ] Run full `ctest` in CI and record green status/link.
+- [ ] Confirm dataset difficulty distribution against the original assignment doc
+      (already 5/4/2; matches stated 4/4/2 minimum with one extra Easy).
+
+## Optional
+
+- [ ] First-class Kaggle/Strata adapter (not added; YAGNI; documented as future).
+- [ ] Streaming support (not added; documented limitation).
+
+## Evidence / how to verify
+
+- Build: `cmake --build build-win` -> BUILD_EXIT=0.
+- Strata mock: `python tests/run_integration_tests.py ./build-win/ogk_strata_integration_tests.exe`
+  (9–11 assertions; no credentials).
+- WP7.6: `ctest -R ogk_harness_tests` (fixed assertion; see git log).
+- Live Cerebras: build with `-DOGK_BUILD_REAL_CEREBRAS_TESTS=ON`, set
+  `OGK_REAL_CEREBRAS=1` + key/base/model, `ctest -R ogk_real_cerebras_tests`.
+- CI: push branch, check GitHub Actions runs on the commit SHA.
+
+## Submission notes
+
+- Do not merge `main` into this branch for submission unless the instructor/task
+  explicitly requires it; the branch is a clean linear extension of the
+  WP7.1–WP7.4 base.
+- If the instructor requires a green CI badge, merge/reenable CI on this branch
+  and paste the run link/SHA after it succeeds.
+- Clearly report live Cerebras and local AppControl-blocked executions as
+  BLOCKED/NOT RUN; do not present mock results as live.
