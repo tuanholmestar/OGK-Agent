@@ -4,6 +4,7 @@ import sys
 import threading
 
 from mock_server import create_server
+from _ogk_paths import resolve_executable
 
 
 def main():
@@ -11,6 +12,7 @@ def main():
         print("Usage: run_integration_tests.py <integration-test-executable>")
         return 2
 
+    executable = resolve_executable(sys.argv[1])
     server = create_server(host="127.0.0.1", port=0)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -21,7 +23,7 @@ def main():
         environment["OGK_TEST_BASE_URL"] = f"http://{host}:{port}"
 
         result = subprocess.run(
-            [sys.argv[1]],
+            [executable],
             env=environment,
             check=False
         )

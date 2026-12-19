@@ -202,6 +202,30 @@ if(BUILD_TESTING)
 
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
+    # MSYS2/POSIX-style Python (e.g. /ucrt64/bin/python3.exe) needs POSIX paths
+    # ("/d/a/..."), while CMake source/target paths on Windows are Windows-style
+    # ("D:/a/..."). When the interpreter is POSIX-style, convert Windows paths
+    # to MSYS2 form so CTest can open scripts and execute binaries. Under native
+    # Windows (MSVC) or non-MSYS environments the paths are left untouched.
+    if(Python3_EXECUTABLE MATCHES "^/")
+        function(ogk_to_msys_path out_var input_path)
+            file(TO_CMAKE_PATH "${input_path}" _win_path)
+            if(_win_path MATCHES "^([A-Za-z]):/(.*)$")
+                string(TOLOWER "${CMAKE_MATCH_1}" _drive)
+                set(${out_var} "/${_drive}/${CMAKE_MATCH_2}" PARENT_SCOPE)
+            else()
+                set(${out_var} "${input_path}" PARENT_SCOPE)
+            endif()
+        endfunction()
+        ogk_to_msys_path(_COMPARE_PY ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_compare_tests.py)
+        ogk_to_msys_path(_HISTORY_PY ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_history_tests.py)
+        ogk_to_msys_path(_INTEGRATION_PY ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_integration_tests.py)
+    else()
+        set(_COMPARE_PY ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_compare_tests.py)
+        set(_HISTORY_PY ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_history_tests.py)
+        set(_INTEGRATION_PY ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_integration_tests.py)
+    endif()
+
     # Unit Tests
     add_executable(ogk_unit_tests
         tests/unit_tests.cpp
@@ -302,14 +326,14 @@ if(BUILD_TESTING)
             NAME ogk_compare_cli_tests
             COMMAND
                 ${Python3_EXECUTABLE}
-                ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_compare_tests.py
+                ${_COMPARE_PY}
                 $<TARGET_FILE:ogk_compare>
         )
         add_test(
             NAME ogk_history_cli_tests
             COMMAND
                 ${Python3_EXECUTABLE}
-                ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_history_tests.py
+                ${_HISTORY_PY}
                 $<TARGET_FILE:ogk_history>
         )
     endif()
@@ -343,7 +367,7 @@ if(BUILD_TESTING)
         NAME ogk_harness_integration_tests
         COMMAND
             ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_integration_tests.py
+            ${_INTEGRATION_PY}
             $<TARGET_FILE:ogk_harness_integration_tests>
     )
 
@@ -377,7 +401,7 @@ if(BUILD_TESTING)
         NAME ogk_integration_tests
         COMMAND
             ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_integration_tests.py
+            ${_INTEGRATION_PY}
             $<TARGET_FILE:ogk_integration_tests>
     )
 
@@ -395,7 +419,7 @@ if(BUILD_TESTING)
         NAME ogk_strata_integration_tests
         COMMAND
             ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_integration_tests.py
+            ${_INTEGRATION_PY}
             $<TARGET_FILE:ogk_strata_integration_tests>
     )
 

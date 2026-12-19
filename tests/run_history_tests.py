@@ -11,6 +11,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from _ogk_paths import resolve_executable
+
 
 def manifest(run_id, started_at, task_count=1, dataset="ogk-core", model="fake-model"):
     doc = {
@@ -88,7 +90,7 @@ def check(condition, message):
 
 
 def main():
-    exe = sys.argv[1]
+    exe = resolve_executable(sys.argv[1])
     failures = []
 
     def test(name, fn):
