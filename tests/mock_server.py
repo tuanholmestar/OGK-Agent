@@ -30,6 +30,14 @@ class MockOllamaHandler(BaseHTTPRequestHandler):
 
         self.wfile.write(response_body)
 
+    def do_GET(self):
+        # Lightweight health endpoint used by CI readiness checks. A TCP connect
+        # alone does not prove HTTP serving, so CI polls this real HTTP endpoint.
+        if self.path == "/health":
+            self.send_json(200, {"status": "ok"})
+            return
+        self.send_error(404, "Not Found")
+
     def do_POST(self):
         if self.path == "/v1/chat/completions":
             self.handle_chat_completions()

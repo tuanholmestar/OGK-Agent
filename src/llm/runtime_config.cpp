@@ -410,9 +410,6 @@ FileConfig read_config_file(const std::string& path) {
                     path + "'"
                 );
             }
-            if (!config.request_timeout_seconds.has_value()) {
-                config.request_timeout_seconds = parsed;
-            }
             config.timeout_seconds = parsed;
         }
         else if (key == "api_key_required") {
@@ -724,11 +721,11 @@ RuntimeConfig load_runtime_config(const std::string& config_path) {
 
 std::unique_ptr<LLMClient> make_llm_client(
     const RuntimeConfig& config,
-    std::unique_ptr<infrastructure::HttpClient> http_client
+    std::shared_ptr<infrastructure::HttpClient> http_client
 ) {
     auto client = std::move(http_client);
     if (!client) {
-        client = std::make_unique<infrastructure::CurlHttpClient>();
+        client = std::make_shared<infrastructure::CurlHttpClient>();
     }
 
     switch (config.provider) {

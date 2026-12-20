@@ -41,7 +41,7 @@ int probe_exit_code(ProbeStatus status) noexcept;
 
 ProbeResult probe_llm(
     const RuntimeConfig& config,
-    std::unique_ptr<infrastructure::HttpClient> http_client = nullptr
+    std::shared_ptr<infrastructure::HttpClient> http_client = nullptr
 );
 
 std::string format_probe_text(const ProbeResult& result);

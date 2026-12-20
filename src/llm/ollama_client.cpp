@@ -432,14 +432,14 @@ ChatResponse parse_response(const json& body)
 
 OllamaClient::OllamaClient(const OllamaClientConfig& config)
     : OllamaClient(
-          config,
-          std::make_unique<ogk::infrastructure::CurlHttpClient>()
+config,
+
+          std::make_shared<ogk::infrastructure::CurlHttpClient>()
       )
 {}
-
 OllamaClient::OllamaClient(
     const OllamaClientConfig& config,
-    std::unique_ptr<ogk::infrastructure::HttpClient> http_client
+    std::shared_ptr<ogk::infrastructure::HttpClient> http_client
 ) : config_(config),
     http_client_(std::move(http_client))
 {

@@ -1427,7 +1427,8 @@ int main() {
 
     run_test("WP6.2 Dataset: load ogk-core dataset successfully", [&dataset_path]() {
         const auto tasks = TaskLoader::load_from_file(dataset_path);
-        check(tasks.size() == 11, "dataset has 11 tasks");
+        check(tasks.size() >= 10, "dataset must retain at least 10 tasks");
+        check(tasks.size() == 12, "dataset has 12 tasks (v1.2.0 adds time-utc)");
     }, passed, failed);
 
     run_test("WP6.2 Dataset: all task IDs unique", [&dataset_path]() {
@@ -1438,21 +1439,37 @@ int main() {
         }
     }, passed, failed);
 
-    run_test("WP6.2 Dataset: difficulty map covers all 11 tasks", [&dataset_path]() {
+    run_test("WP6.2 Dataset: difficulty map covers all tasks and vice versa", [&dataset_path]() {
         std::ifstream in(dataset_path);
         const json dataset = json::parse(in);
         const auto& difficulties = dataset["dataset"]["difficulties"];
-        check(difficulties.size() == 11, "difficulty map has 11 entries");
-        std::set<std::string> task_ids;
-        for (const auto& task : TaskLoader::load_from_file(dataset_path)) {
-            task_ids.insert(task.id);
-        }
+        const auto tasks = TaskLoader::load_from_file(dataset_path);
+
+        // Every difficulty entry must reference an existing task...
         for (const auto& [id, diff] : difficulties.items()) {
-            check(task_ids.count(id) > 0, "difficulty references existing task: " + id);
+            bool found = false;
+            for (const auto& task : tasks) {
+                if (task.id == id) { found = true; break; }
+            }
+            check(found, "difficulty references existing task: " + id);
+            check(diff.is_string(), "difficulty must be a string for " + id);
         }
+        // ...and every task must have a difficulty entry (no orphans).
+        std::set<std::string> mapped;
+        for (const auto& [id, diff] : difficulties.items()) {
+            mapped.insert(id);
+        }
+        for (const auto& task : tasks) {
+            check(mapped.count(task.id) > 0,
+                  "task missing difficulty entry: " + task.id);
+        }
+        check(difficulties.size() == tasks.size(),
+              "difficulty map size must equal task count");
+        check(dataset["dataset"]["task_count"].get<int>() == static_cast<int>(tasks.size()),
+              "task_count matches actual task count");
     }, passed, failed);
 
-    run_test("WP6.2 Dataset: correct difficulty distribution", [&dataset_path]() {
+    run_test("WP6.2 Dataset: difficulty distribution meets minimums", [&dataset_path]() {
         std::ifstream in(dataset_path);
         const json dataset = json::parse(in);
         const auto& difficulties = dataset["dataset"]["difficulties"];
@@ -1464,9 +1481,16 @@ int main() {
             else if (d == "hard") ++hard;
             else check(false, "unknown difficulty: " + d);
         }
-        check(easy == 5, "5 easy tasks");
-        check(medium == 4, "4 medium tasks");
-        check(hard == 2, "2 hard tasks");
+        // Assignment minimums: >=4 easy, >=4 medium, >=2 hard.
+        check(easy >= 4, "need at least 4 easy tasks, got " + std::to_string(easy));
+        check(medium >= 4, "need at least 4 medium tasks, got " + std::to_string(medium));
+        check(hard >= 2, "need at least 2 hard tasks, got " + std::to_string(hard));
+        // Current documented v1.2.0 distribution: 6 easy / 4 medium / 2 hard.
+        check(easy == 6, "expected 6 easy tasks (v1.2.0), got " + std::to_string(easy));
+        check(medium == 4, "expected 4 medium tasks, got " + std::to_string(medium));
+        check(hard == 2, "expected 2 hard tasks, got " + std::to_string(hard));
+        check(easy + medium + hard == static_cast<int>(difficulties.size()),
+              "difficulty counts must sum to map size");
     }, passed, failed);
 
     run_test("WP6.2 Dataset: task_count matches actual task count", [&dataset_path]() {

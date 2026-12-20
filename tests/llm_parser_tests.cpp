@@ -60,26 +60,26 @@ ogk::infrastructure::HttpResponse raw_response(long status, const std::string& b
     return response;
 }
 
-std::unique_ptr<ogk::infrastructure::testing::MockHttpClient>
+std::shared_ptr<ogk::infrastructure::testing::MockHttpClient>
 mock_with(const json& body, long status = 200)
 {
-    auto mock = std::make_unique<
+    auto mock = std::make_shared<
         ogk::infrastructure::testing::MockHttpClient>();
     mock->enqueue_response(json_response(status, body));
     return mock;
 }
 
-std::unique_ptr<ogk::infrastructure::testing::MockHttpClient>
+std::shared_ptr<ogk::infrastructure::testing::MockHttpClient>
 mock_with_raw(const std::string& body, long status = 200)
 {
-    auto mock = std::make_unique<
+    auto mock = std::make_shared<
         ogk::infrastructure::testing::MockHttpClient>();
     mock->enqueue_response(raw_response(status, body));
     return mock;
 }
 
-std::unique_ptr<StrataClient> make_strata(
-    std::unique_ptr<ogk::infrastructure::testing::MockHttpClient> mock
+std::shared_ptr<StrataClient> make_strata(
+    std::shared_ptr<ogk::infrastructure::testing::MockHttpClient> mock
 )
 {
     StrataClientConfig config;
@@ -90,11 +90,11 @@ std::unique_ptr<StrataClient> make_strata(
     config.connect_timeout_seconds = 1;
     config.request_timeout_seconds = 2;
     config.response_limit_bytes = 1024 * 1024;
-    return std::make_unique<StrataClient>(config, std::move(mock));
+    return std::make_shared<StrataClient>(config, mock);
 }
 
-std::unique_ptr<OllamaClient> make_ollama(
-    std::unique_ptr<ogk::infrastructure::testing::MockHttpClient> mock
+std::shared_ptr<OllamaClient> make_ollama(
+    std::shared_ptr<ogk::infrastructure::testing::MockHttpClient> mock
 )
 {
     OllamaClientConfig config;
@@ -103,7 +103,7 @@ std::unique_ptr<OllamaClient> make_ollama(
     config.connect_timeout_seconds = 1;
     config.request_timeout_seconds = 2;
     config.response_limit_bytes = 1024 * 1024;
-    return std::make_unique<OllamaClient>(config, std::move(mock));
+    return std::make_shared<OllamaClient>(config, mock);
 }
 
 ChatRequest request()
@@ -128,7 +128,7 @@ ChatResponse valid_strata_tool_call()
             {
                 {"message", {
                     {"role", "assistant"},
-                    {"content"},
+                    {"content", nullptr},
                     {"tool_calls", json::array({
                         {
                             {"id", "call-1"},
@@ -210,7 +210,7 @@ int main()
                 {
                     {"message", {
                         {"role", "assistant"},
-                        {"content"},
+                        {"content", nullptr},
                         {"tool_calls", json::array({
                             {
                                 {"id", "call-1"},
@@ -229,6 +229,189 @@ int main()
         check(response.message.content.empty(), "content should remain empty");
         check(response.message.tool_calls.size() == 1,
               "tool call should still be parsed");
+    }, passed, failed);
+
+    run_test("Strata accepts explicit null content when tool calls are present", [&]() {
+        json body = {
+            {"model", "test-model"},
+            {"choices", json::array({
+                {
+                    {"message", {
+                        {"role", "assistant"},
+                        {"content", nullptr},
+                        {"tool_calls", json::array({
+                            {
+                                {"id", "call-null"},
+                                {"function", {
+                                    {"name", "calculator"},
+                                    {"arguments", json{{"expression", "3 + 3"}}}
+                                }}
+                            }
+                        })}
+                    }},
+                    {"finish_reason", "tool_calls"}
+                }
+            })}
+        };
+        const ChatResponse response = make_strata(mock_with(body))->chat(request());
+        check(response.message.content.empty(), "null content should remain empty");
+        check(response.message.tool_calls.size() == 1,
+              "tool call should be parsed with null content");
+        check(response.message.tool_calls.front().id.has_value() &&
+              *response.message.tool_calls.front().id == "call-null",
+              "tool call ID should be preserved with null content");
+        check(response.message.tool_calls.front().arguments["expression"] == "3 + 3",
+              "object arguments should parse with null content");
+    }, passed, failed);
+
+    run_test("Strata parses multiple tool calls and preserves all IDs/names", [&]() {
+        json body = {
+            {"model", "test-model"},
+            {"choices", json::array({
+                {
+                    {"message", {
+                        {"role", "assistant"},
+                        {"content", nullptr},
+                        {"tool_calls", json::array({
+                            {
+                                {"id", "call-a"},
+                                {"function", {
+                                    {"name", "calculator"},
+                                    {"arguments", json{{"expression", "1 + 1"}}}
+                                }}
+                            },
+                            {
+                                {"id", "call-b"},
+                                {"function", {
+                                    {"name", "read_file"},
+                                    {"arguments", json{{"path", "x.txt"}}}
+                                }}
+                            },
+                            {
+                                {"id", "call-c"},
+                                {"function", {
+                                    {"name", "calculator"},
+                                    {"arguments", "{\"expression\":\"2 + 2\"}"}
+                                }}
+                            }
+                        })}
+                    }},
+                    {"finish_reason", "tool_calls"}
+                }
+            })}
+        };
+        const ChatResponse response = make_strata(mock_with(body))->chat(request());
+        check(response.message.tool_calls.size() == 3,
+              "expected three tool calls");
+        const auto& calls = response.message.tool_calls;
+        check(calls[0].id.has_value() && *calls[0].id == "call-a" &&
+              calls[0].name == "calculator" && calls[0].arguments["expression"] == "1 + 1",
+              "first tool call ID/name/arguments preserved");
+        check(calls[1].id.has_value() && *calls[1].id == "call-b" &&
+              calls[1].name == "read_file" && calls[1].arguments["path"] == "x.txt",
+              "second tool call ID/name/arguments preserved");
+        check(calls[2].id.has_value() && *calls[2].id == "call-c" &&
+              calls[2].name == "calculator" && calls[2].arguments["expression"] == "2 + 2",
+              "third tool call (JSON-string arguments) ID/name/arguments preserved");
+    }, passed, failed);
+
+    run_test("Strata rejects malformed tool call arguments (missing/invalid)", [&]() {
+        json missing_args = {
+            {"model", "test-model"},
+            {"choices", json::array({
+                {
+                    {"message", {
+                        {"role", "assistant"},
+                        {"content", "call"},
+                        {"tool_calls", json::array({
+                            {
+                                {"id", "call-1"},
+                                {"function", {{"name", "calculator"}}}
+                            }
+                        })}
+                    }},
+                    {"finish_reason", "tool_calls"}
+                }
+            })}
+        };
+        expect_parse_error(
+            [missing_args]() {
+                return make_strata(mock_with(missing_args))->chat(request());
+            },
+            "Missing tool call arguments"
+        );
+
+        json invalid_json = {
+            {"model", "test-model"},
+            {"choices", json::array({
+                {
+                    {"message", {
+                        {"role", "assistant"},
+                        {"content", "call"},
+                        {"tool_calls", json::array({
+                            {
+                                {"id", "call-1"},
+                                {"function", {
+                                    {"name", "calculator"},
+                                    {"arguments", "{not valid json"}
+                                }}
+                            }
+                        })}
+                    }},
+                    {"finish_reason", "tool_calls"}
+                }
+            })}
+        };
+        expect_parse_error(
+            [invalid_json]() {
+                return make_strata(mock_with(invalid_json))->chat(request());
+            },
+            "truncated"
+        );
+    }, passed, failed);
+
+    run_test("Strata rejects a missing/invalid message object", [&]() {
+        json no_message = {
+            {"model", "test-model"},
+            {"choices", json::array({
+                {{"finish_reason", "stop"}}
+            })}
+        };
+        expect_parse_error(
+            [no_message]() {
+                return make_strata(mock_with(no_message))->chat(request());
+            },
+            "missing a valid message"
+        );
+
+        json message_not_object = {
+            {"model", "test-model"},
+            {"choices", json::array({
+                {{"message", "not-an-object"}, {"finish_reason", "stop"}}
+            })}
+        };
+        expect_parse_error(
+            [message_not_object]() {
+                return make_strata(mock_with(message_not_object))->chat(request());
+            },
+            "missing a valid message"
+        );
+
+        json missing_role = {
+            {"model", "test-model"},
+            {"choices", json::array({
+                {
+                    {"message", {{"content", "x"}}},
+                    {"finish_reason", "stop"}
+                }
+            })}
+        };
+        expect_parse_error(
+            [missing_role]() {
+                return make_strata(mock_with(missing_role))->chat(request());
+            },
+            "Missing or invalid message role"
+        );
     }, passed, failed);
 
     run_test("Strata rejects an empty tool name", [&]() {
@@ -322,14 +505,14 @@ int main()
     }, passed, failed);
 
     run_test("Strata maps HTTP 401/404/429/500 to ApiError with status", [&]() {
-        auto mock = std::make_unique<
+        auto mock = std::make_shared<
             ogk::infrastructure::testing::MockHttpClient>();
         mock->enqueue_response(json_response(401, {{"error", "unauthorized"}}));
         mock->enqueue_response(json_response(404, {{"error", "model not found"}}));
         mock->enqueue_response(json_response(429, {{"error", "rate limited"}}));
         mock->enqueue_response(json_response(500, {{"error", "server error"}}));
 
-        auto client = make_strata(std::move(mock));
+        auto client = make_strata(mock);
         const int statuses[] = {401, 404, 429, 500};
         for (const int status : statuses) {
             bool caught = false;

@@ -527,13 +527,13 @@ std::string error_message_from_body(const std::string& body)
 
 StrataClient::StrataClient(const StrataClientConfig& config)
     : StrataClient(
-          config,
-          std::make_unique<infrastructure::CurlHttpClient>()
-      ) {}
+config,
 
+          std::make_shared<infrastructure::CurlHttpClient>()
+      ) {}
 StrataClient::StrataClient(
     const StrataClientConfig& config,
-    std::unique_ptr<infrastructure::HttpClient> http_client
+    std::shared_ptr<infrastructure::HttpClient> http_client
 ) : config_(config),
     http_client_(std::move(http_client))
 {

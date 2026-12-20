@@ -29,7 +29,7 @@ public:
 
     OllamaClient(
         const OllamaClientConfig& config,
-        std::unique_ptr<ogk::infrastructure::HttpClient> http_client
+        std::shared_ptr<ogk::infrastructure::HttpClient> http_client
     );
 
     ChatResponse chat(const ChatRequest& request) override;

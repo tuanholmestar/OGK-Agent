@@ -122,19 +122,19 @@ ogk::infrastructure::HttpResponse raw_response(long status, const std::string& b
     return response;
 }
 
-std::unique_ptr<ogk::infrastructure::testing::MockHttpClient>
+std::shared_ptr<ogk::infrastructure::testing::MockHttpClient>
 mock_with(const json& body, long status = 200)
 {
-    auto mock = std::make_unique<
+    auto mock = std::make_shared<
         ogk::infrastructure::testing::MockHttpClient>();
     mock->enqueue_response(json_response(status, body));
     return mock;
 }
 
-std::unique_ptr<ogk::infrastructure::testing::MockHttpClient>
+std::shared_ptr<ogk::infrastructure::testing::MockHttpClient>
 mock_with_raw(const std::string& body, long status = 200)
 {
-    auto mock = std::make_unique<
+    auto mock = std::make_shared<
         ogk::infrastructure::testing::MockHttpClient>();
     mock->enqueue_response(raw_response(status, body));
     return mock;
@@ -382,7 +382,8 @@ int main()
     run_test("Probe sends a minimal request and reports success", [&]() {
         auto mock = mock_with(success_body("OK"));
         auto* raw_mock = mock.get();
-        const ProbeResult result = probe_llm(valid_config(), std::move(mock));
+        const ProbeResult result =
+            probe_llm(valid_config(), mock);
 
         check(result.status == ProbeStatus::Success, "probe should succeed");
         check(result.http_status == 200, "probe should report HTTP 200");
@@ -403,6 +404,27 @@ int main()
         check(body.contains("max_tokens") && body["max_tokens"] == 32,
               "request should include max_tokens");
         check(!body.contains("tools"), "probe should not send tools");
+    }, passed, failed);
+
+    run_test("Probe regression: caller-owned mock stays valid after probe", [&]() {
+        // Regression for use-after-move: probe_llm must not destroy a caller
+        //-owned mock that the test inspects afterwards. Passing the shared_ptr
+        // by value keeps the mock alive while the probe sends the request.
+        auto mock = mock_with(success_body("OK"));
+        auto* raw_mock = mock.get();
+        const ProbeResult result =
+            probe_llm(valid_config(), mock);
+
+        check(result.status == ProbeStatus::Success,
+              "probe should succeed with caller-owned mock");
+        check(mock != nullptr, "caller-owned mock must not be null");
+        check(raw_mock != nullptr, "raw mock pointer must remain valid");
+        const auto& requests = raw_mock->request_history();
+        check(requests.size() == 1, "mock must still own its request history");
+        check(requests.front().url.find("/chat/completions") != std::string::npos,
+              "request history must be intact after probe_llm returns");
+        check(!mock->request_history().empty(),
+              "mock request history must not be empty after probe");
     }, passed, failed);
 
     run_test("Probe classifies authentication, model, rate-limit, and API errors", [&]() {
@@ -426,38 +448,38 @@ int main()
     run_test("Probe rejects malformed and empty assistant responses", [&]() {
         auto malformed = mock_with_raw("{bad json");
         const auto malformed_result =
-            probe_llm(valid_config(), std::move(malformed));
+            probe_llm(valid_config(), malformed);
         check(malformed_result.status == ProbeStatus::InvalidResponseError,
               "malformed JSON should be an invalid response");
 
         auto empty = mock_with(success_body(""));
-        const auto empty_result = probe_llm(valid_config(), std::move(empty));
+        const auto empty_result = probe_llm(valid_config(), empty);
         check(empty_result.status == ProbeStatus::InvalidResponseError,
               "empty content should be an invalid response");
     }, passed, failed);
 
     run_test("Probe maps connection and transport errors", [&]() {
-        auto connection = std::make_unique<
+        auto connection = std::make_shared<
             ogk::infrastructure::testing::MockHttpClient>();
         connection->enqueue_error(ogk::infrastructure::HttpClientError{
             ogk::infrastructure::HttpErrorKind::Connection,
             "connection refused"
         });
         const auto connection_result =
-            probe_llm(valid_config(), std::move(connection));
+            probe_llm(valid_config(), connection);
         check(connection_result.status == ProbeStatus::ConnectionError,
               "connection error should map to ConnectionError");
         check(connection_result.message.find("connection refused") != std::string::npos,
               "connection message should be preserved");
 
-        auto timeout = std::make_unique<
+        auto timeout = std::make_shared<
             ogk::infrastructure::testing::MockHttpClient>();
         timeout->enqueue_error(ogk::infrastructure::HttpClientError{
             ogk::infrastructure::HttpErrorKind::RequestTimeout,
             "request timed out"
         });
         const auto timeout_result =
-            probe_llm(valid_config(), std::move(timeout));
+            probe_llm(valid_config(), timeout);
         check(timeout_result.status == ProbeStatus::TimeoutError,
               "timeout should map to TimeoutError");
     }, passed, failed);
@@ -467,9 +489,10 @@ int main()
         config.api_key.reset();
         config.api_key_required = true;
 
-        auto mock = std::make_unique<
+        auto mock = std::make_shared<
             ogk::infrastructure::testing::MockHttpClient>();
-        const ProbeResult result = probe_llm(config, std::move(mock));
+        const ProbeResult result =
+            probe_llm(config, mock);
 
         check(result.status == ProbeStatus::ConfigurationError,
               "missing key should be a configuration error");
@@ -482,7 +505,7 @@ int main()
             json{{"error", "request failed for super-secret"}},
             500
         );
-        const ProbeResult result = probe_llm(valid_config(), std::move(mock));
+        const ProbeResult result = probe_llm(valid_config(), mock);
         check(result.status == ProbeStatus::ApiError, "expected API error");
         check(result.message.find("super-secret") == std::string::npos,
               "secret must not appear in the probe message");
@@ -509,7 +532,8 @@ int main()
         config.base_url = "http://localhost:11434";
         config.model = "llama3.2";
 
-        const ProbeResult result = probe_llm(config, std::move(mock));
+        const ProbeResult result =
+            probe_llm(config, mock);
         check(result.status == ProbeStatus::Success, "Ollama probe should succeed");
         check(!result.api_key_configured, "Ollama should report no API key");
         check(mock->request_history().size() == 1,

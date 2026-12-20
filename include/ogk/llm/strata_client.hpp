@@ -29,7 +29,7 @@ public:
 
     StrataClient(
         const StrataClientConfig& config,
-        std::unique_ptr<infrastructure::HttpClient> http_client
+        std::shared_ptr<infrastructure::HttpClient> http_client
     );
 
     ChatResponse chat(const ChatRequest& request) override;

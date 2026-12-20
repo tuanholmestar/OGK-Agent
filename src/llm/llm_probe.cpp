@@ -123,7 +123,7 @@ int probe_exit_code(ProbeStatus status) noexcept {
 
 ProbeResult probe_llm(
     const RuntimeConfig& config,
-    std::unique_ptr<infrastructure::HttpClient> http_client
+    std::shared_ptr<infrastructure::HttpClient> http_client
 ) {
     ProbeResult result;
     result.provider = provider_label(config.provider);
@@ -140,7 +140,7 @@ ProbeResult probe_llm(
     };
 
     try {
-        auto client = make_llm_client(config, std::move(http_client));
+        auto client = make_llm_client(config, http_client);
 
         ChatRequest request;
         request.messages.push_back(Message{

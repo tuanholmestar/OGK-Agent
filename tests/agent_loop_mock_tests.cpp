@@ -199,6 +199,10 @@ struct Fixture {
         std::make_shared<ToolState>();
 
     Fixture()
+        : Fixture(ogk::tools::LoopDetectorConfig{})
+    {}
+
+    explicit Fixture(const ogk::tools::LoopDetectorConfig& loop_config)
         : registry(tool_policy())
     {
         json schema = {
@@ -217,11 +221,6 @@ struct Fixture {
             std::make_unique<TestTool>("noop", schema, noop_state)
         );
 
-        ogk::tools::LoopDetectorConfig loop_config;
-        loop_config.generic_warning_threshold = 3;
-        loop_config.generic_critical_threshold = 5;
-        loop_config.ping_pong_warning_cycles = 2;
-        loop_config.ping_pong_critical_cycles = 3;
         loop = LoopDetector(loop_config);
     }
 
@@ -297,12 +296,12 @@ int main()
 
     run_test("batch tool calls execute both tools in order", [&]() {
         Fixture fixture;
-        fixture.llm.enqueue_response(
-            tool_call_response("lookup", json{{"value", 1}}, "call-a")
+        // A single assistant turn with two tool calls = one batch.
+        auto batch = tool_call_response("lookup", json{{"value", 1}}, "call-a");
+        batch.message.tool_calls.push_back(
+            ToolCall{"call-b", "noop", json{{"value", 2}}}
         );
-        fixture.llm.enqueue_response(
-            tool_call_response("noop", json{{"value", 2}}, "call-b")
-        );
+        fixture.llm.enqueue_response(batch);
         fixture.llm.enqueue_response(direct_response("batch done"));
 
         const AgentRunResult result = fixture.run("task", AgentConfig{});
@@ -399,22 +398,63 @@ int main()
     }, passed, failed);
 
     run_test("loop detection terminates before full batch execution", [&]() {
-        AgentConfig config;
-        config.loop_config.generic_warning_threshold = 1;
-        config.loop_config.generic_critical_threshold = 1;
-        Fixture fixture;
-        fixture.llm.enqueue_response(
-            tool_call_response("lookup", json{{"value", 1}}, "call-1")
-        );
-        fixture.llm.enqueue_response(
-            tool_call_response("lookup", json{{"value", 1}}, "call-1")
-        );
+        // Configure the INJECTED LoopDetector with valid thresholds
+        // (warning < critical). config.loop_config is not used for detection;
+        // the AgentLoop observes calls through deps_.loop_detector.
+        ogk::tools::LoopDetectorConfig loop_config;
+        loop_config.generic_warning_threshold = 1;
+        loop_config.generic_critical_threshold = 2;
+        loop_config.ping_pong_warning_cycles = 2;
+        loop_config.ping_pong_critical_cycles = 3;
+        Fixture fixture(loop_config);
 
-        const AgentRunResult result = fixture.run("task", config);
+        // A single batch with two identical calls: the second observation must
+        // reach Critical and abort before executing either tool.
+        auto batch = tool_call_response("lookup", json{{"value", 1}}, "call-1");
+        batch.message.tool_calls.push_back(
+            ToolCall{"call-1", "lookup", json{{"value", 1}}}
+        );
+        fixture.llm.enqueue_response(batch);
+
+        const AgentRunResult result = fixture.run("task", AgentConfig{});
         check(result.termination_reason == TerminationReason::LoopDetected,
               "expected loop detection");
         check(result.tool_calls < 2,
               "loop detection must not execute every tool call in the batch");
+    }, passed, failed);
+
+    run_test("valid agent config accepted, invalid rejected", [&]() {
+        ogk::agent::AgentConfig valid;
+        valid.max_steps = 5;
+        valid.max_tool_calls = 3;
+        valid.loop_config.generic_warning_threshold = 2;
+        valid.loop_config.generic_critical_threshold = 4;
+        valid.loop_config.ping_pong_warning_cycles = 1;
+        valid.loop_config.ping_pong_critical_cycles = 2;
+        check(ogk::agent::validate_agent_config(valid),
+              "valid config should be accepted");
+
+        ogk::agent::AgentConfig invalid_warning_eq_critical;
+        invalid_warning_eq_critical.loop_config.generic_warning_threshold = 3;
+        invalid_warning_eq_critical.loop_config.generic_critical_threshold = 3;
+        check(!ogk::agent::validate_agent_config(invalid_warning_eq_critical),
+              "warning >= critical should be rejected");
+
+        ogk::agent::AgentConfig invalid_ping_pong;
+        invalid_ping_pong.loop_config.ping_pong_warning_cycles = 2;
+        invalid_ping_pong.loop_config.ping_pong_critical_cycles = 2;
+        check(!ogk::agent::validate_agent_config(invalid_ping_pong),
+              "ping-pong warning >= critical should be rejected");
+
+        ogk::agent::AgentConfig invalid_max_steps;
+        invalid_max_steps.max_steps = 0;
+        check(!ogk::agent::validate_agent_config(invalid_max_steps),
+              "max_steps < 1 should be rejected");
+
+        ogk::agent::AgentConfig invalid_ratio;
+        invalid_ratio.context_warning_ratio = 0.0;
+        check(!ogk::agent::validate_agent_config(invalid_ratio),
+              "context_warning_ratio <= 0 should be rejected");
     }, passed, failed);
 
     run_test("LLM error terminates with a diagnostic", [&]() {

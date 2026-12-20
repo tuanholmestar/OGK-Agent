@@ -59,19 +59,31 @@ jobs:
           SERVER_PID=$!
           echo "$SERVER_PID" > mock_server.pid
           python3 - <<'PY'
-          import socket
-          import time
+          import socket, time, urllib.request
+
+          def http_ready(path, method="GET", body=None):
+              req = urllib.request.Request(
+                  f"http://127.0.0.1:8000{path}",
+                  data=body,
+                  method=method,
+                  headers={"Content-Type": "application/json"} if body else {},
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=2) as r:
+                      return r.status == 200
+              except OSError:
+                  return False
 
           deadline = time.time() + 30
           while time.time() < deadline:
-              try:
-                  with socket.create_connection(("127.0.0.1", 8000), timeout=1):
-                      print("Mock server is ready.")
-                      break
-              except OSError:
-                  time.sleep(0.5)
-          else:
-              raise SystemExit("Mock server did not start within 30 seconds.")
+              # Real HTTP readiness: TCP connect alone does not prove HTTP serving.
+              if http_ready("/health") and http_ready(
+                  "/api/chat", "POST", b'{"model":"mock-echo-request","messages":[]}'
+              ):
+                  print("Mock server is HTTP-ready.")
+                  raise SystemExit(0)
+              time.sleep(0.5)
+          raise SystemExit("Mock server did not become HTTP-ready within 30 seconds.")
           PY
 
       - name: Run LLM connectivity probe (mock server)
@@ -152,14 +164,17 @@ jobs:
           $ready = $false
           while ((Get-Date) -lt $deadline) {
             try {
-              $c = New-Object System.Net.Sockets.TcpClient
-              $c.Connect("127.0.0.1", 8000)
-              $c.Close()
-              $ready = $true
-              break
+              # Real HTTP readiness probe: a TCP connect alone does not prove
+              # the HTTP server can serve a request.
+              $resp = Invoke-WebRequest -Uri "http://127.0.0.1:8000/health" -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
+              if ($resp.StatusCode -eq 200) { $ready = $true; break }
             } catch { Start-Sleep -Milliseconds 500 }
           }
-          if (-not $ready) { Write-Error "Mock server did not start"; exit 1 }
+          if (-not $ready) { Write-Error "Mock server did not become HTTP-ready"; exit 1 }
+          # Verify the server can serve a real POST request, not just GET /health.
+          $probeBody = '{"model":"mock-echo-request","messages":[{"role":"user","content":"ping"}]}'
+          $resp2 = Invoke-WebRequest -Uri "http://127.0.0.1:8000/api/chat" -Method Post -Body $probeBody -ContentType "application/json" -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop
+          if ($resp2.StatusCode -ne 200) { Write-Error "Mock server failed POST /api/chat"; exit 1 }
 
       - name: Run LLM connectivity probe (mock server)
         shell: pwsh
@@ -258,19 +273,31 @@ jobs:
           SERVER_PID=$!
           echo "$SERVER_PID" > mock_server.pid
           python - <<'PY'
-          import socket
-          import time
+          import time, urllib.request
+
+          def http_ready(path, method="GET", body=None):
+              req = urllib.request.Request(
+                  f"http://127.0.0.1:8000{path}",
+                  data=body,
+                  method=method,
+                  headers={"Content-Type": "application/json"} if body else {},
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=2) as r:
+                      return r.status == 200
+              except OSError:
+                  return False
 
           deadline = time.time() + 30
           while time.time() < deadline:
-              try:
-                  with socket.create_connection(("127.0.0.1", 8000), timeout=1):
-                      print("Mock server is ready.")
-                      break
-              except OSError:
-                  time.sleep(0.5)
-          else:
-              raise SystemExit("Mock server did not start within 30 seconds.")
+              # Real HTTP readiness: TCP connect alone does not prove HTTP serving.
+              if http_ready("/health") and http_ready(
+                  "/api/chat", "POST", b'{"model":"mock-echo-request","messages":[]}'
+              ):
+                  print("Mock server is HTTP-ready.")
+                  raise SystemExit(0)
+              time.sleep(0.5)
+          raise SystemExit("Mock server did not become HTTP-ready within 30 seconds.")
           PY
 
       - name: Run LLM connectivity probe (mock server)

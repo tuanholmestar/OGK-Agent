@@ -64,7 +64,7 @@ RuntimeConfig load_runtime_config(
 
 std::unique_ptr<LLMClient> make_llm_client(
     const RuntimeConfig& config,
-    std::unique_ptr<infrastructure::HttpClient> http_client = nullptr
+    std::shared_ptr<infrastructure::HttpClient> http_client = nullptr
 );
 
 } // namespace ogk::llm
