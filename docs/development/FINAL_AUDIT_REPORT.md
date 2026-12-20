@@ -28,9 +28,9 @@ never fabricated; mock results are not presented as live results.
 | M8 benchmark | PASS dataset/build | 11 tasks (5 easy/4 medium/2 hard) with IDs/instructions/eval/max steps; `ogk_benchmark`/`ogk_compare`/`ogk_history`; CLI tests. Live benchmark BLOCKED/NOT RUN |
 | M9 C++ standards | PASS | 6 C++17, 3 C++20, 2 C++23 features; P2741R3 C++26 isolated test + CI job; `docs/CPP_STANDARD_COMPLIANCE.md` |
 | M10 documentation | PASS | README, BUILD, architecture/diagrams/ADRs, testing, deployment/security, contributing, changelog, status/audit |
-| M11 CI | PASS — run `50600193508` on `cb8b0f3` (CI not re-run on `a308b1f`; gh not authenticated; local build clean) | 4 jobs: Ubuntu GCC, Windows MSYS2 UCRT64 GCC, Windows MSVC+vcpkg, Clang 18 C++26; build/CTest/artifacts/feature probe; no Kaggle dependency; parent run `50473418790` also green |
+| M11 CI | PASS — run `50618226994` on `c6df43c` (all 4 jobs SUCCESS; earlier failing runs 50614739571/166 and 50614676964/165 superseded) | 4 jobs: Ubuntu GCC, Windows MSYS2 UCRT64 GCC, Windows MSVC+vcpkg, Clang 18 C++26; build/CTest/artifacts/probe incl. runtime-config and oversized-batch tests and MSVC mock-server probe; parent run `50600193508` on `cb8b0f3` also green |
 | M12 live Strata/Qwen4 | BLOCKED | `StrataClient`/live target implemented and mock-tested; no credential/endpoint. Checkpoints 1–5 not run; no PASS claim |
-| M13 Git delivery | PASS | Commits `010cfef`, `33e0036`, `e6b62e6`, `cb8b0f3`, `a308b1f` pushed to `origin/feature/wp7.5-7.7-completion`; no force push/merge; user `.docx`/untracked files preserved; CI run `50600193508` on `cb8b0f3` SUCCESS |
+| M13 Git delivery | PASS | Commits `010cfef`, `33e0036`, `e6b62e6`, `cb8b0f3`, `a308b1f`, `103727a`, `570377b`, `735aae8`, `c6df43c` pushed to `origin/feature/wp7.5-7.7-completion`; no force push/merge; user `.docx`/untracked files preserved; CI run `50618226994` on `c6df43c` SUCCESS |
 | M14 security/quality | PASS with limitations | `SECURITY.md`; argv/policy/workspace/timeout/output controls; env keys; sanitized history; no SCA/sandbox claim |
 
 ## 2. Architecture
@@ -213,8 +213,9 @@ some Windows hosts, and older standard-library minimums.
    `IMPLEMENTATION_STATUS.md` are the current delivery record.
 6. Local unsigned-binary execution blocked on this host (environmental).
 
-Remaining work after this audit: verify the delivery push and the re-run CI,
-then record the final commit/run ID here. If live credentials become available,
+Delivery push and CI are verified: HEAD `c6df43c` is green on run
+`50618226994` (all 4 jobs SUCCESS), superseding the earlier failing runs
+50614739571/166 and 50614676964/165. If live credentials become available,
 execute checkpoints 1–5 and update this report with actual results or BLOCKED
 reasons; do not fabricate them.
 
@@ -224,11 +225,13 @@ reasons; do not fabricate them.
   settings changes.
 - Delivery commits `010cfef` (CMake SQLite target), `33e0036` (warning
   cleanup/defaults), `e6b62e6` (docs/audits), `cb8b0f3` (final QA CI
-  evidence), and `a308b1f` (WP 7.5-7.7 completion: runtime LLM, probe,
-  DateTimeTool, test suites) are pushed to `origin/feature/wp7.5-7.7-completion`.
-- CI run `50600193508` on `cb8b0f3`: all four jobs SUCCESS. CI has not been
-  re-run on `a308b1f` (gh not authenticated); local build is clean and CI is
-  authoritative for test results.
+  evidence), `a308b1f` (WP 7.5-7.7 completion), `103727a` (probe HTTP status
+  + redaction), `570377b` (oversized-batch fixture + boundary tests),
+  `735aae8` (MSVC mock-server lifecycle), and `c6df43c` (docs) are pushed to
+  `origin/feature/wp7.5-7.7-completion`.
+- CI run `50618226994` on `c6df43c`: all four jobs SUCCESS. Earlier failing
+  runs 50614739571/166 and 50614676964/165 are superseded; local build is
+  clean and CI is authoritative for test results.
 - Existing user changes (`docs/final-qa-report.md`,
   `docs/final-submission-checklist.md`) and untracked provided files
   (`OOP Project 2026 AI Agent (1).docx`) are preserved; generated

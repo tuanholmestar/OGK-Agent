@@ -3,9 +3,11 @@
 Branch: `feature/wp7.5-7.7-completion`
 Scope: full-project completion, architecture cleanup, testing, CI/CD, and
 GitHub delivery (M0–M10 of the master implementation prompt).
-Last verified code commit: `cb8b0f3` (CI run `50600193508`, all four jobs
-SUCCESS). New HEAD: `a308b1f` (pushed, CI not re-run; gh not authenticated).
-Parent green run: `50473418790` on `6447a56`.
+Last verified code commit: `c6df43c` (CI run `50618226994`, all four jobs
+SUCCESS). HEAD includes round-2 fixes `103727a`, `570377b`, `735aae8` and the
+docs commit `c6df43c` (all pushed). Earlier failing runs 50614739571/166 and
+50614676964/165 are superseded by green run 50618226994 on the current HEAD.
+Parent green run: `50600193508` on `cb8b0f3`.
 
 Status legend: **PASS** = implemented and evidenced (build/test/CI or explicit
 source audit); **PARTIAL** = implemented with a documented gap; **FAIL** =
@@ -29,12 +31,12 @@ It does not mean a live provider benchmark was executed.
 | M5 | Agent core: ReAct Observe→Think→Act→Observe, history, tool parsing/validation/execution, max steps, graceful termination, hooks | PASS | `AgentLoop::run` template skeleton; `think`, `execute_tool_call`, observers, step/tool-budget checks; `AgentConfig` | `ogk_agent_loop_tests`, `ogk_unit_tests`, harness integration; CI | No streaming; context warning only when usage/num_ctx available; tool calls executed in order returned by the model |
 | M6 | Loop detection: generic repeat + ping-pong, thresholds, result, logging, graceful stop | PASS | `LoopDetector`/`LoopDetectorConfig`; generic fingerprint counts; alternating 2-pattern ping-pong; Warning/Critical | `ogk_loop_detector_tests`; agent integration; CI | Detection is based on tool-call fingerprints/order, not free-form text loops; thresholds configurable |
 | M7 | Harness/evaluation: Step/Trajectory, HarnessRunner, Evaluator Strategy (Keyword/Functional), batch, JSON export | PASS | `Step`, `Trajectory`, `HarnessRunner`, `Evaluator`, `KeywordEvaluator`, `FunctionalEvaluator`, `BatchRunner`, JSON export | `ogk_harness_tests`, `ogk_comparison_tests`, `ogk_history_tests`, harness HTTP integration; CI | Evaluators do not execute AgentLoop; functional DSL is restricted to workspace predicates; no live-model scoring |
-| M8 | Benchmark: ≥10 tasks (4 simple/4 medium/2 hard), IDs/instructions/eval/max steps, batch runner, valid JSON, mock vs live distinction | PASS (dataset/build) | `benchmarks/ogk-core/dataset.json` v1.1.0: 11 tasks (5 easy, 4 medium, 2 hard); `ogk_benchmark`, `ogk_compare`, `ogk_history` | Dataset/task loader tests; CI build/examples; CLI tests | Live benchmark numbers: BLOCKED/NOT RUN (no backend credential); mock results are not presented as live |
+| M8 | Benchmark: ≥10 tasks (4 simple/4 medium/2 hard), IDs/instructions/eval/max steps, batch runner, valid JSON, mock vs live distinction | PASS (dataset/build) | `benchmarks/ogk-core/dataset.json` v1.2.0: 12 tasks (6 easy, 4 medium, 2 hard) incl. `time-utc`; `ogk_benchmark`, `ogk_compare`, `ogk_history` | Dataset/task loader tests; CI build/examples; CLI tests | Live benchmark numbers: BLOCKED/NOT RUN (no backend credential); mock results are not presented as live |
 | M9 | C++ standards: ≥4 C++17, ≥2 C++20, ≥2 C++23, ≥1 C++26 demonstrated, isolated C++26 target, doc | PASS | 6 C++17, 3 C++20, 2 C++23 features; P2741R3 C++26 test; independent target/feature probe | `docs/CPP_STANDARD_COMPLIANCE.md`; `tests/cpp26/p2741_static_assert.cpp`; CI `cpp26-clang18` job PASS | C++26 is one feature, not a framework-wide C++26 build; older libraries may lack C++23 features |
 | M10 | Documentation: README, build guide, architecture/UML/ADR, testing, deployment/security, contributing, changelog, status/audit | PASS | README expanded; `docs/development/BUILD.md`, `IMPLEMENTATION_STATUS.md`, `FINAL_AUDIT_REPORT.md`; `docs/SECURITY.md`, `CHANGELOG.md`; diagrams/ADRs existing | Documentation review; links resolve in-repo | Some older handover docs retain historical scope statements; this status/audit is the current delivery record |
-| M11 | CI: configure/build/unit/integration/warnings/standards/format on Ubuntu/GCC, Ubuntu/Clang, Windows/MSVC, Windows/MinGW | PASS | `.github/workflows/ci.yml`: 4 jobs (Ubuntu GCC, MSYS2 UCRT64 GCC, MSVC+vcpkg, Clang 18 C++26) with build, CTest, artifacts, C++26 feature probe | Run `50600193508` on `cb8b0f3`: all 4 jobs SUCCESS; parent run `50473418790` on `6447a56` also SUCCESS; CI not re-run on `a308b1f` (gh not authenticated); local build clean | No dedicated format job (no stable formatter config); warnings not promoted to errors; MinGW-only matrix not added (MSYS2 GCC covers MinGW-style validation) |
+| M11 | CI: configure/build/unit/integration/warnings/standards/format on Ubuntu/GCC, Ubuntu/Clang, Windows/MSVC, Windows/MinGW | PASS | `.github/workflows/ci.yml`: 4 jobs (Ubuntu GCC, MSYS2 UCRT64 GCC, MSVC+vcpkg, Clang 18 C++26) with build, CTest, artifacts, C++26 feature probe | Run `50618226994` on `c6df43c`: all 4 jobs SUCCESS incl. previously failing runtime-config probe tests, oversized-batch test, and MSVC mock-server probe; parent run `50600193508` on `cb8b0f3` also SUCCESS; failing runs 50614739571/166 and 50614676964/165 superseded; local build clean | No dedicated format job (no stable formatter config); warnings not promoted to errors; MinGW-only matrix not added (MSYS2 GCC covers MinGW-style validation); Clang C++26 job verifies the P2741R3 feature, not a framework-wide C++26 build |
 | M12 | Live Strata/Qwen4 integration: connectivity, tool calling, ReAct 25*4, multi-tool, benchmark | BLOCKED | `StrataClient`/live Cerebras target implemented and mock-tested; no credential/endpoint configured in this environment | Real target skips (exit 77) unless `OGK_REAL_CEREBRAS=1` + key/endpoint; no live run | Needs Kaggle/Strata credential and verified endpoint/model; do not mark PASS without a real run |
-| M13 | Git safety/commit/push feature branch, no merge to main, no force push | PASS | Commits `010cfef`, `33e0036`, `e6b62e6`, `cb8b0f3`, `a308b1f` pushed to `origin/feature/wp7.5-7.7-completion`; no force/merge; user `.docx`/untracked files preserved | `git status`/`diff --check` before push; CI run `50600193508` on `cb8b0f3` SUCCESS | CI not re-run on `a308b1f` (gh not authenticated); local build clean |
+| M13 | Git safety/commit/push feature branch, no merge to main, no force push | PASS | Commits `010cfef`, `33e0036`, `e6b62e6`, `cb8b0f3`, `a308b1f`, `103727a`, `570377b`, `735aae8`, `c6df43c` pushed to `origin/feature/wp7.5-7.7-completion`; no force/merge; user `.docx`/untracked files preserved | `git status`/`diff --check` before push; CI run `50618226994` on `c6df43c` SUCCESS | Failing runs 50614739571/166 and 50614676964/165 superseded by green 50618226994; local build clean |
 | M14 | Security/quality audit: leakage, unsafe shell, traversal, timeouts, ownership, JSON/HTTP errors, secrets | PASS (with documented limitations) | `SECURITY.md`; argv exec, policy/allowlist, workspace-relative paths, timeouts/output caps, env-based keys, sanitized history | Security review; exec/native tests; CI | No dedicated SCA scan; no complete sandbox; prompt injection residual risk; AppControl 4551 environmental |
 
 ## 2. Module coverage quick map
@@ -52,12 +54,13 @@ It does not mean a live provider benchmark was executed.
 
 ## 3. Build/test evidence
 
-- CI code delivery commit `cb8b0f3`, run `50600193508`: all four jobs SUCCESS
+- CI delivery commit `c6df43c`, run `50618226994`: all four jobs SUCCESS
   (Ubuntu 24.04 GCC, Windows MSYS2 UCRT64 GCC, Windows MSVC+vcpkg, Clang 18
-  C++26). CTest suite steps passed on Ubuntu and MSYS2; MSVC run-tests step
-  passed. Parent commit `6447a56` run `50473418790` was also all-success.
-  CI has not been re-run on `a308b1f` (gh not authenticated); local clean build
-  with MSYS2 UCRT64 GCC 16.1.0 + Ninja exits 0 with no compiler warnings/errors.
+  C++26), including the previously failing runtime-config probe tests,
+  oversized-batch test, and MSVC mock-server probe. CTest suite steps passed on
+  Ubuntu and MSYS2; MSVC run-tests and probe steps passed. Earlier failing runs
+  50614739571/166 and 50614676964/165 are superseded; local clean build with
+  MSYS2 UCRT64 GCC 16.1.0 + Ninja exits 0 with no compiler warnings/errors.
 - Local clean build: MSYS2 UCRT64 GCC 16.1.0 + Ninja, `BUILD_EXIT=0`, no
   compiler warnings/errors after the warning cleanup. CTest execution is
   blocked by Windows Application Control (`WinError 4551`) for unsigned
@@ -86,6 +89,7 @@ It does not mean a live provider benchmark was executed.
 - [x] Add `.gitignore` entry for Python cache.
 - [x] Commit in logical milestones; verify `git diff --check`/status; push feature
       branch; verify CI; record the final run/commit and mark delivery PASS.
-- [x] Delivery commits `010cfef`, `33e0036`, `e6b62e6`, `cb8b0f3`, `a308b1f` pushed;
-      CI run `50600193508` on `cb8b0f3` all 4 jobs SUCCESS; CI not re-run on
-      `a308b1f` (gh not authenticated); local build clean.
+- [x] Delivery commits `010cfef`, `33e0036`, `e6b62e6`, `cb8b0f3`, `a308b1f`,
+      `103727a`, `570377b`, `735aae8`, `c6df43c` pushed; CI run `50618226994`
+      on `c6df43c` all 4 jobs SUCCESS; failing runs 166/165 superseded; local
+      build clean.

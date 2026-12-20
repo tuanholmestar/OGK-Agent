@@ -37,13 +37,19 @@ Legend: [ ] = to verify/complete, ✅ = evidenced done, BLOCKED = cannot verify 
       C++26 P2741R3 (Clang 18): PASS
       Verified via GitHub Actions API: conclusion=success, all 4 jobs completed.
       Parent commit `6447a56` (run 50473418790) was also all-success.
-New HEAD `735aae8` pushed (round-2 fixes `103727a` probe status/redaction,
+Code commit `c6df43c` green (run 50618226994); this documentation commit is
+      the branch tip (round-2 fixes `103727a` probe status/redaction,
       `570377b` agent-loop batch fixture+tests, `735aae8` MSVC mock-server
-      ensure). CI re-run on these commits pending (gh not authenticated); local
-      build clean, harness 76/0. Round-2 failure groups fixed: probe
-      http_status-on-success + secret redaction at source (with 4 regression
-      tests), oversized-batch fixture corrected + boundary tests, and MSVC mock
-      server made step-robust via ensure_mock_server.ps1.
+      ensure, plus `c6df43c` docs). CI Run ID 50618226994 on `c6df43c` is
+      SUCCESS
+      (https://github.com/tuanholmestar/OGK-Agent/actions/runs/50618226994) —
+      all 4 jobs, including the previously failing runtime-config probe tests,
+      oversized-batch test, and MSVC mock-server probe connectivity. Older
+      failing runs 50614739571 (166) and 50614676964 (165) are superseded.
+      Round-2 failure groups fixed: probe http_status-on-success + secret
+      redaction at source (with 4 regression tests), oversized-batch fixture
+      corrected + boundary tests, and MSVC mock server made step-robust via
+      ensure_mock_server.ps1.
 - [ ] **Live Cerebras real-model verification** — requires credential + verified
       endpoint/model. BLOCKED/NOT RUN here.
 - [x] Full CTest pass in CI (Run ID 50473418790, commit `6447a56`) — CTest suite
