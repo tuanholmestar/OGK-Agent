@@ -37,7 +37,8 @@ Legend: [ ] = to verify/complete, ✅ = evidenced done, BLOCKED = cannot verify 
       C++26 P2741R3 (Clang 18): PASS
       Verified via GitHub Actions API: conclusion=success, all 4 jobs completed.
       Parent commit `6447a56` (run 50473418790) was also all-success.
-      New HEAD `a308b1f` pushed; CI not re-run (gh not authenticated); local build clean.
+New HEAD `d2896fd` pushed (with follow-up `a955eb5` docs); CI re-run on
+      `d2896fd` pending (gh not authenticated); local build clean, harness 76/0.
 - [ ] **Live Cerebras real-model verification** — requires credential + verified
       endpoint/model. BLOCKED/NOT RUN here.
 - [x] Full CTest pass in CI (Run ID 50473418790, commit `6447a56`) — CTest suite
@@ -49,7 +50,8 @@ Legend: [ ] = to verify/complete, ✅ = evidenced done, BLOCKED = cannot verify 
 - [ ] Live Cerebras smoke test via `ogk_real_cerebras_tests` (opt-in) with real key.
 - [ ] Run full `ctest` in CI and record green status/link.
 - [ ] Confirm dataset difficulty distribution against the original assignment doc
-      (already 5/4/2; matches stated 4/4/2 minimum with one extra Easy).
+      (dataset v1.2.0 is 12 tasks at 6 Easy/4 Medium/2 Hard, clearing the 4/4/2
+      minimum; the 5/4/2 note predates the `time-utc` addition).
 
 ## Optional
 
