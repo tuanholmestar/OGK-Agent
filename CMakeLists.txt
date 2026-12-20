@@ -57,10 +57,14 @@ find_package(CURL REQUIRED)
 # SQLite dependency
 find_package(SQLite3 REQUIRED)
 
-# vcpkg's sqlite3 port provides SQLite3::SQLite3; the code references
-# SQLite::SQLite3. Create a compatibility alias on Windows where needed.
-if(WIN32 AND TARGET SQLite3::SQLite3 AND NOT TARGET SQLite::SQLite3)
-    add_library(SQLite::SQLite3 ALIAS SQLite3::SQLite3)
+# Prefer the non-deprecated SQLite3::SQLite3 target when available. Older
+# CMake/FindSQLite3 provides SQLite::SQLite3; use that as a fallback.
+if(TARGET SQLite3::SQLite3)
+    set(OGK_SQLITE_TARGET SQLite3::SQLite3)
+elseif(TARGET SQLite::SQLite3)
+    set(OGK_SQLITE_TARGET SQLite::SQLite3)
+else()
+    message(FATAL_ERROR "SQLite3 target not found")
 endif()
 
 # Main library
@@ -128,7 +132,7 @@ target_link_libraries(ogk_agent
         ogk_agent_options
     PRIVATE
         CURL::libcurl
-        SQLite::SQLite3
+        ${OGK_SQLITE_TARGET}
 )
 
 if(WIN32)
