@@ -167,16 +167,20 @@ This produced the reported CLI/integration test failures on MSYS2.
 
 ### CI
 
-Latest delivery code commit `d2896fd` (pushed to
-`origin/feature/wp7.5-7.7-completion`); last CI-verified commit `cb8b0f3`:
-Run ID 50600193508
-(https://github.com/tuanholmestar/OGK-Agent/actions/runs/50600193508)
-**SUCCESS** — all 4 jobs completed with conclusion=success (Ubuntu 24.04,
-Windows MSYS2 UCRT64 + GCC, Windows MSVC + vcpkg, C++26 P2741R3 Clang 18).
-Commit `d2896fd` (fixes A-E: shared_ptr client ownership, Strata parser fixtures,
-agent-loop mock setup, harness dataset counts, MSVC mock readiness, timeout fold)
-was pushed after this report; CI re-run on `d2896fd` pending (gh not
-authenticated to query the run). Local build clean; harness 76/0.
+Latest delivery code commit `735aae8` (round-2 fixes `103727a` probe
+  HTTP-status-on-success + secret redaction at source, `570377b` oversized-batch
+  fixture fix + boundary tests, `735aae8` MSVC mock-server step-robust ensure),
+  pushed to `origin/feature/wp7.5-7.7-completion`; last CI-verified commit
+  `cb8b0f3`: Run ID 50600193508
+  (https://github.com/tuanholmestar/OGK-Agent/actions/runs/50600193508)
+  **SUCCESS** — all 4 jobs completed with conclusion=success (Ubuntu 24.04,
+  Windows MSYS2 UCRT64 + GCC, Windows MSVC + vcpkg, C++26 P2741R3 Clang 18).
+  Failing run 50614739571 (round-2: two runtime-config probe tests, one
+  agent-loop oversized-batch test, MSVC mock-server probe connectivity) was
+  addressed by the three commits above; CI re-run on `735aae8` pending (gh not
+  authenticated to query the run). Local build clean; harness 76/0. The three
+  MinGW test binaries could not be executed locally due to a host AppControl
+  policy (blocks unsigned rebuilt exes); CI is authoritative for pass/fail.
 
 Prior WP7.9 commit `6447a56`: Run ID 50473418790 (branch
 `feature/wp7.5-7.7-completion`): **SUCCESS** (conclusion=success).

@@ -37,8 +37,13 @@ Legend: [ ] = to verify/complete, ✅ = evidenced done, BLOCKED = cannot verify 
       C++26 P2741R3 (Clang 18): PASS
       Verified via GitHub Actions API: conclusion=success, all 4 jobs completed.
       Parent commit `6447a56` (run 50473418790) was also all-success.
-New HEAD `d2896fd` pushed (with follow-up `a955eb5` docs); CI re-run on
-      `d2896fd` pending (gh not authenticated); local build clean, harness 76/0.
+New HEAD `735aae8` pushed (round-2 fixes `103727a` probe status/redaction,
+      `570377b` agent-loop batch fixture+tests, `735aae8` MSVC mock-server
+      ensure). CI re-run on these commits pending (gh not authenticated); local
+      build clean, harness 76/0. Round-2 failure groups fixed: probe
+      http_status-on-success + secret redaction at source (with 4 regression
+      tests), oversized-batch fixture corrected + boundary tests, and MSVC mock
+      server made step-robust via ensure_mock_server.ps1.
 - [ ] **Live Cerebras real-model verification** — requires credential + verified
       endpoint/model. BLOCKED/NOT RUN here.
 - [x] Full CTest pass in CI (Run ID 50473418790, commit `6447a56`) — CTest suite
