@@ -1,9 +1,18 @@
 #pragma once
 
+#include <optional>
 #include <stdexcept>
 #include <string>
 
 namespace ogk::llm {
+
+// Replace every occurrence of `secret` in `text` with "***". Returns `text`
+// unchanged when no secret is configured. Used to keep credentials out of
+// diagnostics, JSON/text output, and nested exception messages.
+std::string redact_secret(
+    const std::string& text,
+    const std::optional<std::string>& secret
+);
 
 class LLMError : public std::runtime_error {
 public:

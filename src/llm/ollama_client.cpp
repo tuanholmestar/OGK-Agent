@@ -538,7 +538,9 @@ ChatResponse OllamaClient::chat(const ChatRequest& request)
     try {
         const json body = json::parse(http_response.body);
 
-        return parse_response(body);
+        ChatResponse response = parse_response(body);
+        response.http_status = http_response.status_code;
+        return response;
     }
     catch (const nlohmann::json::exception& error) {
         throw ResponseParseError(

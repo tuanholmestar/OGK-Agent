@@ -1,4 +1,5 @@
 #include <ogk/llm/strata_client.hpp>
+#include <ogk/llm/llm_errors.hpp>
 
 #include <ogk/infrastructure/curl_http_client.hpp>
 
@@ -672,17 +673,29 @@ ChatResponse StrataClient::chat(const ChatRequest& request)
     if (http_response.status_code < 200 ||
         http_response.status_code >= 300) {
 
-        throw ApiError(
-            static_cast<int>(http_response.status_code),
+        // Redact the configured API key from the body and the diagnostic before
+        // building the ApiError so it cannot leak through what()/response_body()
+        // even when the caller does not route the error through the probe.
+        const std::string safe_body =
+            redact_secret(http_response.body, api_key_);
+        const std::string safe_message = redact_secret(
             "Strata API returned HTTP error: " +
                 error_message_from_body(http_response.body),
-            http_response.body
+            api_key_
+        );
+
+        throw ApiError(
+            static_cast<int>(http_response.status_code),
+            safe_message,
+            safe_body
         );
     }
 
     try {
         const json body = json::parse(http_response.body);
-        return parse_response(body);
+        ChatResponse response = parse_response(body);
+        response.http_status = http_response.status_code;
+        return response;
     }
     catch (const nlohmann::json::exception& error) {
         throw ResponseParseError(

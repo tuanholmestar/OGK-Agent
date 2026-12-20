@@ -5,6 +5,30 @@
 
 namespace ogk::llm {
 
+std::string redact_secret(
+    const std::string& text,
+    const std::optional<std::string>& secret
+) {
+    if (!secret.has_value() || secret->empty()) {
+        return text;
+    }
+
+    std::string result;
+    result.reserve(text.size());
+    std::size_t position = 0;
+    while (position < text.size()) {
+        const std::size_t found = text.find(*secret, position);
+        if (found == std::string::npos) {
+            result.append(text, position, std::string::npos);
+            break;
+        }
+        result.append(text, position, found - position);
+        result.append("***");
+        position = found + secret->size();
+    }
+    return result;
+}
+
 TimeoutError::TimeoutError(TimeoutKind kind, const std::string& message)
     : LLMError(message),
       kind_(kind) {}

@@ -16,29 +16,6 @@
 namespace ogk::llm {
 namespace {
 
-std::string redact(const std::string& text,
-                   const std::optional<std::string>& secret)
-{
-    if (!secret.has_value() || secret->empty()) {
-        return text;
-    }
-
-    std::string result;
-    result.reserve(text.size());
-    std::size_t position = 0;
-    while (position < text.size()) {
-        const std::size_t found = text.find(*secret, position);
-        if (found == std::string::npos) {
-            result.append(text, position, std::string::npos);
-            break;
-        }
-        result.append(text, position, found - position);
-        result.append("***");
-        position = found + secret->size();
-    }
-    return result;
-}
-
 std::string uppercase(std::string value) {
     std::transform(
         value.begin(),
@@ -186,6 +163,7 @@ ProbeResult probe_llm(
         }
 
         result.status = ProbeStatus::Success;
+        result.http_status = static_cast<int>(response.http_status);
         result.empty_response = !has_text;
         result.message = has_text
             ? "Connectivity OK"
@@ -195,7 +173,7 @@ ProbeResult probe_llm(
     catch (const ApiError& error) {
         record_elapsed();
         result.http_status = error.status_code();
-        result.message = redact(error.what(), config.api_key);
+        result.message = redact_secret(error.what(), config.api_key);
         if (error.status_code() == 401 || error.status_code() == 403) {
             result.status = ProbeStatus::AuthenticationError;
         }
@@ -212,31 +190,31 @@ ProbeResult probe_llm(
     }
     catch (const TimeoutError& error) {
         record_elapsed();
-        result.message = redact(error.what(), config.api_key);
+        result.message = redact_secret(error.what(), config.api_key);
         result.status = ProbeStatus::TimeoutError;
         return result;
     }
     catch (const ConnectionError& error) {
         record_elapsed();
-        result.message = redact(error.what(), config.api_key);
+        result.message = redact_secret(error.what(), config.api_key);
         result.status = ProbeStatus::ConnectionError;
         return result;
     }
     catch (const ResponseParseError& error) {
         record_elapsed();
-        result.message = redact(error.what(), config.api_key);
+        result.message = redact_secret(error.what(), config.api_key);
         result.status = ProbeStatus::InvalidResponseError;
         return result;
     }
     catch (const InvalidRequestError& error) {
         record_elapsed();
-        result.message = redact(error.what(), config.api_key);
+        result.message = redact_secret(error.what(), config.api_key);
         result.status = ProbeStatus::ConfigurationError;
         return result;
     }
     catch (const std::exception& error) {
         record_elapsed();
-        result.message = redact(error.what(), config.api_key);
+        result.message = redact_secret(error.what(), config.api_key);
         result.status = ProbeStatus::UnknownError;
         return result;
     }

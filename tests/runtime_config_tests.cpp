@@ -501,11 +501,16 @@ int main()
     }, passed, failed);
 
     run_test("Probe redacts secrets from errors and JSON output", [&]() {
+        // The secret embedded in the response body must be the configured API
+        // key so redaction is exercised against the real credential; the body
+        // must not leak it and the message must show a redaction marker.
+        RuntimeConfig config = valid_config();
+        config.api_key = "super-secret";
         auto mock = mock_with(
             json{{"error", "request failed for super-secret"}},
             500
         );
-        const ProbeResult result = probe_llm(valid_config(), mock);
+        const ProbeResult result = probe_llm(config, mock);
         check(result.status == ProbeStatus::ApiError, "expected API error");
         check(result.message.find("super-secret") == std::string::npos,
               "secret must not appear in the probe message");
@@ -516,6 +521,67 @@ int main()
         check(output.dump().find("super-secret") == std::string::npos,
               "secret must not appear in probe JSON");
         check(!output.contains("api_key"), "probe JSON must not include api_key");
+    }, passed, failed);
+
+    run_test("Probe regression: redacts secret in an error message", [&]() {
+        auto mock = mock_with(
+            json{{"error", "upstream failed for probe-secret"}},
+            500
+        );
+        const ProbeResult result = probe_llm(valid_config(), mock);
+        check(result.status == ProbeStatus::ApiError, "expected API error");
+        check(result.message.find("probe-secret") == std::string::npos,
+              "secret must not appear in the error message");
+        check(result.message.find("***") != std::string::npos,
+              "secret should be redacted in the error message");
+    }, passed, failed);
+
+    run_test("Probe regression: redacts secret in a raw HTTP response body", [&]() {
+        // Non-JSON body so the raw body is embedded verbatim in the error.
+        auto mock = mock_with_raw("connection rejected for probe-secret", 500);
+        const ProbeResult result = probe_llm(valid_config(), mock);
+        check(result.status == ProbeStatus::ApiError, "expected API error");
+        check(result.message.find("probe-secret") == std::string::npos,
+              "secret must not appear in the raw body message");
+        check(result.message.find("***") != std::string::npos,
+              "secret should be redacted from the raw body");
+    }, passed, failed);
+
+    run_test("Probe regression: redacts secret in a nested transport exception", [&]() {
+        auto mock = std::make_shared<
+            ogk::infrastructure::testing::MockHttpClient>();
+        mock->enqueue_error(ogk::infrastructure::HttpClientError{
+            ogk::infrastructure::HttpErrorKind::Connection,
+            "connection failed for probe-secret"
+        });
+        const ProbeResult result = probe_llm(valid_config(), mock);
+        check(result.status == ProbeStatus::ConnectionError,
+              "expected connection error");
+        check(result.message.find("probe-secret") == std::string::npos,
+              "secret must not appear in the nested exception message");
+        check(result.message.find("***") != std::string::npos,
+              "secret should be redacted in the nested exception");
+    }, passed, failed);
+
+    run_test("Probe regression: JSON and text output redact secrets", [&]() {
+        auto mock = mock_with(
+            json{{"error", "bad request for probe-secret"}},
+            500
+        );
+        const ProbeResult result = probe_llm(valid_config(), mock);
+        check(result.status == ProbeStatus::ApiError, "expected API error");
+
+        const json output = to_probe_json(result);
+        check(output.dump().find("probe-secret") == std::string::npos,
+              "secret must not appear in JSON output");
+        check(output.dump().find("***") != std::string::npos,
+              "JSON output should show the redaction");
+
+        const std::string text = format_probe_text(result);
+        check(text.find("probe-secret") == std::string::npos,
+              "secret must not appear in text output");
+        check(text.find("***") != std::string::npos,
+              "text output should show the redaction");
     }, passed, failed);
 
     run_test("Probe works with Ollama and sends the chat endpoint", [&]() {
