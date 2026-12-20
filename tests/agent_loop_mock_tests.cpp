@@ -376,18 +376,82 @@ int main()
     }, passed, failed);
 
     run_test("max tool calls rejects oversized batch", [&]() {
+        // A SINGLE assistant turn with two valid tool calls, but the batch
+        // exceeds max_tool_calls=1. The whole batch must be validated and
+        // rejected before ANY tool executes (no partial execution).
         AgentConfig config;
         config.max_tool_calls = 1;
         Fixture fixture;
-        fixture.llm.enqueue_response(
-            tool_call_response("lookup", json{{"value", 1}})
-        );
-        auto response =
-            tool_call_response("lookup", json{{"value", 1}});
+        auto response = tool_call_response("lookup", json{{"value", 1}}, "call-a");
         response.message.tool_calls.push_back(
             ToolCall{"call-b", "noop", json{{"value", 3}}}
         );
         fixture.llm.enqueue_response(response);
+
+        const AgentRunResult result = fixture.run("task", config);
+        check(result.termination_reason == TerminationReason::MaxToolCallsReached,
+              "expected max tool calls reached");
+        check(result.tool_calls == 0, "no tool call should execute");
+        check(fixture.lookup_state->calls == 0, "lookup must not execute");
+        check(fixture.noop_state->calls == 0, "noop must not execute");
+    }, passed, failed);
+
+    run_test("batch exactly at maximum executes all tools in order", [&]() {
+        AgentConfig config;
+        config.max_tool_calls = 2;
+        Fixture fixture;
+        auto batch = tool_call_response("lookup", json{{"value", 1}}, "call-a");
+        batch.message.tool_calls.push_back(
+            ToolCall{"call-b", "noop", json{{"value", 2}}}
+        );
+        fixture.llm.enqueue_response(batch);
+        fixture.llm.enqueue_response(direct_response("batch done"));
+
+        const AgentRunResult result = fixture.run("task", config);
+        check(result.termination_reason == TerminationReason::Completed,
+              "expected completion at exactly the maximum");
+        check(result.tool_calls == 2, "both tool calls should execute");
+        check(fixture.lookup_state->calls == 1, "lookup should execute once");
+        check(fixture.noop_state->calls == 1, "noop should execute once");
+        check(fixture.lookup_state->calls_log[0] == "lookup",
+              "lookup should run before noop");
+        check(fixture.noop_state->calls_log[0] == "noop",
+              "noop should run after lookup");
+        check(result.final_response == "batch done", "expected final response");
+    }, passed, failed);
+
+    run_test("batch one over maximum rejected without execution", [&]() {
+        AgentConfig config;
+        config.max_tool_calls = 2;
+        Fixture fixture;
+        auto batch = tool_call_response("lookup", json{{"value", 1}}, "call-a");
+        batch.message.tool_calls.push_back(
+            ToolCall{"call-b", "noop", json{{"value", 2}}}
+        );
+        batch.message.tool_calls.push_back(
+            ToolCall{"call-c", "lookup", json{{"value", 3}}}
+        );
+        fixture.llm.enqueue_response(batch);
+
+        const AgentRunResult result = fixture.run("task", config);
+        check(result.termination_reason == TerminationReason::MaxToolCallsReached,
+              "expected max tool calls reached for one-over batch");
+        check(result.tool_calls == 0, "no tool call should execute");
+        check(fixture.lookup_state->calls == 0, "lookup must not execute");
+        check(fixture.noop_state->calls == 0, "noop must not execute");
+    }, passed, failed);
+
+    run_test("oversized batch of individually valid tools executes none", [&]() {
+        // Each tool is valid on its own, but the batch size exceeds the
+        // budget; the batch must still be rejected atomically.
+        AgentConfig config;
+        config.max_tool_calls = 1;
+        Fixture fixture;
+        auto batch = tool_call_response("lookup", json{{"value", 1}}, "call-a");
+        batch.message.tool_calls.push_back(
+            ToolCall{"call-b", "noop", json{{"value", 2}}}
+        );
+        fixture.llm.enqueue_response(batch);
 
         const AgentRunResult result = fixture.run("task", config);
         check(result.termination_reason == TerminationReason::MaxToolCallsReached,
