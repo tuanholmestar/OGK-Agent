@@ -3,8 +3,8 @@
 Branch: `feature/wp7.5-7.7-completion`
 Scope: full-project completion, architecture cleanup, testing, CI/CD, and
 GitHub delivery (M0–M10 of the master implementation prompt).
-Last verified commit for CI evidence: `6447a56` (WP7.9 green CI run
-`50473418790`, all four jobs SUCCESS).
+Last verified code commit: `cb8b0f3` (CI run `50600193508`, all four jobs
+SUCCESS). Parent green run: `50473418790` on `6447a56`.
 
 Status legend: **PASS** = implemented and evidenced (build/test/CI or explicit
 source audit); **PARTIAL** = implemented with a documented gap; **FAIL** =
@@ -31,9 +31,9 @@ It does not mean a live provider benchmark was executed.
 | M8 | Benchmark: ≥10 tasks (4 simple/4 medium/2 hard), IDs/instructions/eval/max steps, batch runner, valid JSON, mock vs live distinction | PASS (dataset/build) | `benchmarks/ogk-core/dataset.json` v1.1.0: 11 tasks (5 easy, 4 medium, 2 hard); `ogk_benchmark`, `ogk_compare`, `ogk_history` | Dataset/task loader tests; CI build/examples; CLI tests | Live benchmark numbers: BLOCKED/NOT RUN (no backend credential); mock results are not presented as live |
 | M9 | C++ standards: ≥4 C++17, ≥2 C++20, ≥2 C++23, ≥1 C++26 demonstrated, isolated C++26 target, doc | PASS | 6 C++17, 3 C++20, 2 C++23 features; P2741R3 C++26 test; independent target/feature probe | `docs/CPP_STANDARD_COMPLIANCE.md`; `tests/cpp26/p2741_static_assert.cpp`; CI `cpp26-clang18` job PASS | C++26 is one feature, not a framework-wide C++26 build; older libraries may lack C++23 features |
 | M10 | Documentation: README, build guide, architecture/UML/ADR, testing, deployment/security, contributing, changelog, status/audit | PASS | README expanded; `docs/development/BUILD.md`, `IMPLEMENTATION_STATUS.md`, `FINAL_AUDIT_REPORT.md`; `docs/SECURITY.md`, `CHANGELOG.md`; diagrams/ADRs existing | Documentation review; links resolve in-repo | Some older handover docs retain historical scope statements; this status/audit is the current delivery record |
-| M11 | CI: configure/build/unit/integration/warnings/standards/format on Ubuntu/GCC, Ubuntu/Clang, Windows/MSVC, Windows/MinGW | PASS (green on parent commit; re-run pending for docs commit) | `.github/workflows/ci.yml`: 4 jobs (Ubuntu GCC, MSYS2 UCRT64 GCC, MSVC+vcpkg, Clang 18 C++26) with build, CTest, artifacts, C++26 feature probe | Run `50473418790` on `6447a56`: all 4 jobs SUCCESS | No dedicated format job (no stable formatter config); warnings not promoted to errors; MinGW-only matrix not added (MSYS2 GCC covers MinGW-style validation) |
+| M11 | CI: configure/build/unit/integration/warnings/standards/format on Ubuntu/GCC, Ubuntu/Clang, Windows/MSVC, Windows/MinGW | PASS | `.github/workflows/ci.yml`: 4 jobs (Ubuntu GCC, MSYS2 UCRT64 GCC, MSVC+vcpkg, Clang 18 C++26) with build, CTest, artifacts, C++26 feature probe | Run `50600193508` on `cb8b0f3`: all 4 jobs SUCCESS; parent run `50473418790` on `6447a56` also SUCCESS | No dedicated format job (no stable formatter config); warnings not promoted to errors; MinGW-only matrix not added (MSYS2 GCC covers MinGW-style validation) |
 | M12 | Live Strata/Qwen4 integration: connectivity, tool calling, ReAct 25*4, multi-tool, benchmark | BLOCKED | `StrataClient`/live Cerebras target implemented and mock-tested; no credential/endpoint configured in this environment | Real target skips (exit 77) unless `OGK_REAL_CEREBRAS=1` + key/endpoint; no live run | Needs Kaggle/Strata credential and verified endpoint/model; do not mark PASS without a real run |
-| M13 | Git safety/commit/push feature branch, no merge to main, no force push | PARTIAL | Audit; changes prepared; no force/merge; user `.docx`/untracked files preserved | `git status`/`diff --check` before commit; push verification after delivery | Push/CI re-run to be verified and recorded after this delivery commit |
+| M13 | Git safety/commit/push feature branch, no merge to main, no force push | PASS | Commits `010cfef`, `33e0036`, `e6b62e6`, `cb8b0f3` pushed to `origin/feature/wp7.5-7.7-completion`; no force/merge; user `.docx`/untracked files preserved | `git status`/`diff --check` before push; CI run `50600193508` on `cb8b0f3` SUCCESS | Final documentation-only commit follows; code delivery CI is run 160 |
 | M14 | Security/quality audit: leakage, unsafe shell, traversal, timeouts, ownership, JSON/HTTP errors, secrets | PASS (with documented limitations) | `SECURITY.md`; argv exec, policy/allowlist, workspace-relative paths, timeouts/output caps, env-based keys, sanitized history | Security review; exec/native tests; CI | No dedicated SCA scan; no complete sandbox; prompt injection residual risk; AppControl 4551 environmental |
 
 ## 2. Module coverage quick map
@@ -51,10 +51,10 @@ It does not mean a live provider benchmark was executed.
 
 ## 3. Build/test evidence
 
-- CI parent commit `6447a56`, run `50473418790`: all four jobs SUCCESS
+- CI code delivery commit `cb8b0f3`, run `50600193508`: all four jobs SUCCESS
   (Ubuntu 24.04 GCC, Windows MSYS2 UCRT64 GCC, Windows MSVC+vcpkg, Clang 18
   C++26). CTest suite steps passed on Ubuntu and MSYS2; MSVC run-tests step
-  passed.
+  passed. Parent commit `6447a56` run `50473418790` was also all-success.
 - Local clean build: MSYS2 UCRT64 GCC 16.1.0 + Ninja, `BUILD_EXIT=0`, no
   compiler warnings/errors after the warning cleanup. CTest execution is
   blocked by Windows Application Control (`WinError 4551`) for unsigned
@@ -81,9 +81,8 @@ It does not mean a live provider benchmark was executed.
 - [x] Implement/verify required modules and tools.
 - [x] Add/update documentation, status, audit, security, changelog, build guide.
 - [x] Add `.gitignore` entry for Python cache.
-- [ ] Commit in logical milestones; verify `git diff --check`/status; push feature
-      branch; verify CI; update this table with the final run/commit and mark
-      delivery PASS.
-
-The final commit/push verification is recorded in `FINAL_AUDIT_REPORT.md` after
-the delivery push.
+- [x] Commit in logical milestones; verify `git diff --check`/status; push feature
+      branch; verify CI; record the final run/commit and mark delivery PASS.
+- [x] Delivery commits `010cfef`, `33e0036`, `e6b62e6`, `cb8b0f3` pushed;
+      CI run `50600193508` on `cb8b0f3` all 4 jobs SUCCESS. This final
+      documentation-only commit is the current HEAD and does not change code.

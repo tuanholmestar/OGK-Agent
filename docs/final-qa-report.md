@@ -166,14 +166,19 @@ This produced the reported CLI/integration test failures on MSYS2.
 - Full CTest local: build clean; execution-limited by host 4551 (environmental).
 
 ### CI
-- Run ID 50473418790 (commit `6447a56`, MSYSTEM-gated conversion, branch
-  `feature/wp7.5-7.7-completion`): **SUCCESS** (conclusion=success).
-  - Windows MSYS2 UCRT64 + GCC: PASS (CTest suite step: success)
-  - Ubuntu 24.04: PASS (CTest suite step: success)
-  - Windows MSVC + vcpkg: PASS (Run tests step: success)
-  - C++26 P2741R3 (Clang 18): PASS
-- Run URL: https://github.com/tuanholmestar/OGK-Agent/actions/runs/50473418790
-- Verified via GitHub Actions API: all 4 jobs completed with conclusion=success.
+
+Latest delivery code commit `cb8b0f3`: Run ID 50600193508
+(https://github.com/tuanholmestar/OGK-Agent/actions/runs/50600193508)
+**SUCCESS** — all 4 jobs completed with conclusion=success (Ubuntu 24.04,
+Windows MSYS2 UCRT64 + GCC, Windows MSVC + vcpkg, C++26 P2741R3 Clang 18).
+
+Prior WP7.9 commit `6447a56`: Run ID 50473418790 (branch
+`feature/wp7.5-7.7-completion`): **SUCCESS** (conclusion=success).
+- Windows MSYS2 UCRT64 + GCC: PASS (CTest suite step: success)
+- Ubuntu 24.04: PASS (CTest suite step: success)
+- Windows MSVC + vcpkg: PASS (Run tests step: success)
+- C++26 P2741R3 (Clang 18): PASS
+- Verified via GitHub Actions API: all jobs completed with conclusion=success.
 
 
 ## 10. Security review

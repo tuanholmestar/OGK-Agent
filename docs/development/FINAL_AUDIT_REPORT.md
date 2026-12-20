@@ -4,10 +4,11 @@ Branch: `feature/wp7.5-7.7-completion`
 Audit scope: master implementation prompt M0–M10 (audit, foundation, LLM, tools,
 skills, agent core, harness/evaluation, benchmark/C++ compliance, docs, CI,
 live integration).
-Reference CI: run `50473418790` on commit `6447a56` — all four jobs SUCCESS
-(Ubuntu 24.04 GCC, Windows MSYS2 UCRT64 GCC, Windows MSVC+vcpkg, Clang 18
-C++26). This documentation commit will trigger a re-run; the final delivery
-commit/result is recorded after push verification.
+Reference CI: run `50600193508` on code delivery commit `cb8b0f3` — all four
+jobs SUCCESS (Ubuntu 24.04 GCC, Windows MSYS2 UCRT64 GCC, Windows MSVC+vcpkg,
+Clang 18 C++26). Parent run `50473418790` on `6447a56` was also all-success.
+This final documentation-only commit is the current HEAD and does not change
+code; the code delivery CI evidence is run `50600193508`.
 
 Status legend: PASS / PARTIAL / FAIL / BLOCKED / NOT STARTED. Live numbers are
 never fabricated; mock results are not presented as live results.
@@ -27,9 +28,9 @@ never fabricated; mock results are not presented as live results.
 | M8 benchmark | PASS dataset/build | 11 tasks (5 easy/4 medium/2 hard) with IDs/instructions/eval/max steps; `ogk_benchmark`/`ogk_compare`/`ogk_history`; CLI tests. Live benchmark BLOCKED/NOT RUN |
 | M9 C++ standards | PASS | 6 C++17, 3 C++20, 2 C++23 features; P2741R3 C++26 isolated test + CI job; `docs/CPP_STANDARD_COMPLIANCE.md` |
 | M10 documentation | PASS | README, BUILD, architecture/diagrams/ADRs, testing, deployment/security, contributing, changelog, status/audit |
-| M11 CI | PASS on parent commit; re-run pending | 4 jobs: Ubuntu GCC, Windows MSYS2 UCRT64 GCC, Windows MSVC+vcpkg, Clang 18 C++26; build/CTest/artifacts/feature probe; no Kaggle dependency |
+| M11 CI | PASS — run `50600193508` on `cb8b0f3` | 4 jobs: Ubuntu GCC, Windows MSYS2 UCRT64 GCC, Windows MSVC+vcpkg, Clang 18 C++26; build/CTest/artifacts/feature probe; no Kaggle dependency; parent run `50473418790` also green |
 | M12 live Strata/Qwen4 | BLOCKED | `StrataClient`/live target implemented and mock-tested; no credential/endpoint. Checkpoints 1–5 not run; no PASS claim |
-| M13 Git delivery | PARTIAL | Changes prepared; no force push/merge; push/CI verification pending at audit time |
+| M13 Git delivery | PASS | Commits `010cfef`, `33e0036`, `e6b62e6`, `cb8b0f3` pushed to `origin/feature/wp7.5-7.7-completion`; no force push/merge; user `.docx`/untracked files preserved; CI run `50600193508` SUCCESS |
 | M14 security/quality | PASS with limitations | `SECURITY.md`; argv/policy/workspace/timeout/output controls; env keys; sanitized history; no SCA/sandbox claim |
 
 ## 2. Architecture
@@ -177,13 +178,13 @@ runs the C++26 target. No API keys, Kaggle dependency, `continue-on-error`
 shell that hides failures, or fake results. Warnings are enabled but not
 promoted to errors; no formatter job (no stable config).
 
-Evidence: run `50473418790` on `6447a56` — all four jobs SUCCESS, including
-CTest suite steps on Ubuntu/MSYS2 and the MSVC run-tests step. Local clean
-build with MSYS2 UCRT64 GCC 16.1.0 + Ninja exits 0 with no compiler
-warnings/errors after the warning cleanup. Local test execution is BLOCKED by
-Windows Application Control (`WinError 4551`) for unsigned binaries; builds
-succeed and CI is authoritative. This is documented as environmental, not
-code.
+Evidence: run `50600193508` on `cb8b0f3` — all four jobs SUCCESS, including
+CTest suite steps on Ubuntu/MSYS2 and the MSVC run-tests step. Parent run
+`50473418790` on `6447a56` was also all-success. Local clean build with MSYS2
+UCRT64 GCC 16.1.0 + Ninja exits 0 with no compiler warnings/errors after the
+warning cleanup. Local test execution is BLOCKED by Windows Application Control
+(`WinError 4551`) for unsigned binaries; builds succeed and CI is authoritative.
+This is documented as environmental, not code.
 
 Live Strata/Qwen4: `StrataClient` and the opt-in live Cerebras target exist;
 mock tests prove mapping/error handling. Connectivity, tool calling, the
@@ -221,9 +222,12 @@ reasons; do not fabricate them.
 
 - No merge into `main`/`master`; no force push; no repository visibility/
   settings changes.
+- Delivery commits `010cfef` (CMake SQLite target), `33e0036` (warning
+  cleanup/defaults), `e6b62e6` (docs/audits), and `cb8b0f3` (final QA CI
+  evidence) are pushed to `origin/feature/wp7.5-7.7-completion`.
+- CI run `50600193508` on `cb8b0f3`: all four jobs SUCCESS. This final
+  documentation-only commit is HEAD and does not change code.
 - Existing user changes (`docs/final-qa-report.md`,
   `docs/final-submission-checklist.md`) and untracked provided files
   (`OOP Project 2026 AI Agent (1).docx`) are preserved; generated
   `tests/__pycache__/` is ignored and not committed.
-- Commits are planned in logical milestone groups; final push/CI verification
-  is recorded after the delivery commit.
