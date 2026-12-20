@@ -295,6 +295,11 @@ ChatResponse parse_response(const json& body)
                 throw ResponseParseError("Missing tool call name");
             }
 
+            const std::string tool_name = function["name"].get<std::string>();
+            if (tool_name.empty()) {
+                throw ResponseParseError("Tool call name must not be empty");
+            }
+
             if (!function.contains("arguments")) {
                 throw ResponseParseError("Missing tool call arguments");
             }
@@ -310,7 +315,9 @@ ChatResponse parse_response(const json& body)
                     arguments = nlohmann::json::parse(raw_arguments.get<std::string>());
                 }
                 catch (const nlohmann::json::parse_error&) {
-                    throw ResponseParseError("Invalid tool call arguments JSON string");
+                    throw ResponseParseError(
+                        "Invalid or truncated tool call arguments JSON string"
+                    );
                 }
                 if (!arguments.is_object()) {
                     throw ResponseParseError("Tool call arguments string must contain a JSON object");
@@ -330,7 +337,7 @@ ChatResponse parse_response(const json& body)
 
             message.tool_calls.push_back({
                 tool_call_id,
-                function["name"].get<std::string>(),
+                tool_name,
                 std::move(arguments)
             });
         }
@@ -341,6 +348,21 @@ ChatResponse parse_response(const json& body)
         std::nullopt,
         std::nullopt
     };
+
+    bool has_text = false;
+    for (const auto& part : response.message.content) {
+        if (const auto* text = std::get_if<TextContent>(&part)) {
+            if (!text->text.empty()) {
+                has_text = true;
+                break;
+            }
+        }
+    }
+    if (!has_text && response.message.tool_calls.empty()) {
+        throw ResponseParseError(
+            "Assistant response has empty content and no tool calls"
+        );
+    }
 
     if (body.contains("done_reason") &&
         body["done_reason"].is_string()) {
@@ -501,9 +523,14 @@ ChatResponse OllamaClient::chat(const ChatRequest& request)
 
     if (http_response.status_code < 200 ||
         http_response.status_code >= 300) {
+        const std::string body =
+            http_response.body.size() > 1024
+                ? http_response.body.substr(0, 1024) + "..."
+                : http_response.body;
         throw ApiError(
             static_cast<int>(http_response.status_code),
-            "Ollama API returned HTTP error",
+            "Ollama API returned HTTP " +
+                std::to_string(http_response.status_code) + ": " + body,
             http_response.body
         );
     }

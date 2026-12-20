@@ -113,9 +113,13 @@ Environment variables used by the integration/live-test layer:
 | `OGK_CEREBRAS_MODEL` | Model id (default `qwen4-35b-a3b-balanced`) |
 | `STRATA_API_KEY` | Alternative key name if you set `api_key_env` to it (self-hosted) |
 
-> **Provider selection:** there is no `OGK_LLM_PROVIDER` factory/composition root;
-> it is **not implemented**. Construct `OllamaClient` or `StrataClient` directly
-> in your code/example and pass it to the agent.
+> **Provider selection:** `make_llm_client()` selects a backend from
+> `OGK_LLM_PROVIDER` without code changes. Construct `OllamaClient` or
+> `StrataClient` directly only when you need provider-specific configuration.
+> `StrataClient` reads its key from the env var named by
+> `StrataClientConfig::api_key_env` (default `OGK_CEREBRAS_API_KEY`; override
+> to `STRATA_API_KEY` for a self-hosted endpoint if you prefer), or from
+> `OGK_LLM_API_KEY` when using `make_llm_client()`.
 
 Do not pass API keys through chat or commit them. Use a secret manager or an
 environment set by the deployment.
@@ -190,10 +194,10 @@ that already includes `/v1`; it appends `/chat/completions` (or the configured
 `chat_completions_path`) without duplicating a trailing path segment, so
 `.../v1` does not become `.../v1/v1/...`.
 
-These variables are read by a `StrataClient` you construct (there is no
-`OGK_LLM_PROVIDER` factory; see §3). The exact Cerebras base URL/path and model
-availability must be confirmed against current Cerebras documentation/account;
-this repository does not hardcode them and will not guess.
+These variables are read by a `StrataClient` you construct, or by
+`make_llm_client()` when using `OGK_LLM_PROVIDER`. The exact Cerebras base
+URL/path and model availability must be confirmed against current Cerebras
+documentation/account; this repository does not hardcode them and will not guess.
 
 ---
 
@@ -205,13 +209,37 @@ parsing, HTTP 500 -> `ApiError`, malformed JSON -> `ResponseParseError`, missing
 choices -> `ResponseParseError`, usage mapping, and constructor validation
 (bad base URL, empty model, missing API key).
 
-Live testing against Cerebras or a real Strata endpoint is **BLOCKED / NOT RUN**
-in this environment because:
+### Runtime configuration and connectivity probe
 
-- No live provider credential/endpoint was available to this run.
-- Executing locally built binaries can be blocked by host Application Control
-  (WinError 4551) in this environment; CI (GitHub Actions) is authoritative for
-  execution.
+OGK-Agent now supports unified runtime configuration through
+`include/ogk/llm/runtime_config.hpp` and `src/llm/runtime_config.cpp`:
+
+- `OGK_LLM_PROVIDER`, `OGK_LLM_BASE_URL`, `OGK_LLM_MODEL`,
+  `OGK_LLM_API_KEY`, `OGK_LLM_TEMPERATURE`, `OGK_LLM_MAX_TOKENS`,
+  `OGK_LLM_TIMEOUT_SECONDS`, `OGK_LLM_CONNECT_TIMEOUT_SECONDS`,
+  `OGK_LLM_RESPONSE_LIMIT_BYTES`, and `OGK_LLM_CONFIG`.
+- Legacy Cerebras variables (`OGK_CEREBRAS_API_KEY`, `OGK_CEREBRAS_BASE_URL`,
+  `OGK_CEREBRAS_MODEL`) remain supported as fallbacks.
+- `make_llm_client()` builds `OllamaClient` or `StrataClient` from the
+  resolved configuration without code changes.
+- `src/llm/llm_probe.cpp` and `examples/llm_probe.cpp` implement
+  `ogk_llm_probe`, a benchmark-independent connectivity check. Use
+  `scripts/setup-llm-env.ps1` to write a non-secret config file, prompt once
+  for the API key in this session, build, and run the probe:
+
+```powershell
+. .\scripts\setup-llm-env.ps1 -Provider strata -BaseUrl https://api.cerebras.ai/v1 -Model qwen4-35b-a3b-balanced
+```
+
+The probe never logs or writes the API key; its JSON output excludes secrets.
+Exit code 0 means the endpoint accepted a minimal chat completion.
+
+Live testing against Cerebras or a real Strata endpoint is still **BLOCKED /
+NOT RUN** in this environment because no live provider credential/endpoint was
+available. Mock HTTP integration tests (`ogk_strata_integration_tests`, 9 cases)
+pass and cover happy path + usage, request serialization, tool-call parsing,
+HTTP errors, malformed JSON, missing choices, usage mapping, and constructor
+validation.
 
 To run live after configuring credentials:
 

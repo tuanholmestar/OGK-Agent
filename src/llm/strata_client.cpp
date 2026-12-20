@@ -296,8 +296,11 @@ nlohmann::json parse_arguments(const json& raw_arguments)
             }
             return parsed;
         }
-        catch (const nlohmann::json::parse_error&) {
-            throw ResponseParseError("Invalid tool call arguments JSON string");
+        catch (const nlohmann::json::parse_error& error) {
+                throw ResponseParseError(
+                    std::string("Invalid or truncated tool call arguments JSON string: ") +
+                    error.what()
+                );
         }
     }
     if (raw_arguments.is_null()) {
@@ -401,6 +404,11 @@ ChatResponse parse_response(const json& body)
                 throw ResponseParseError("Missing tool call name");
             }
 
+            const std::string tool_name = function["name"].get<std::string>();
+            if (tool_name.empty()) {
+                throw ResponseParseError("Tool call name must not be empty");
+            }
+
             if (!function.contains("arguments")) {
                 throw ResponseParseError("Missing tool call arguments");
             }
@@ -417,13 +425,28 @@ ChatResponse parse_response(const json& body)
 
             message.tool_calls.push_back({
                 std::move(tool_call_id),
-                function["name"].get<std::string>(),
+                tool_name,
                 arguments
             });
         }
     }
 
     ChatResponse response{std::move(message), std::nullopt, std::nullopt};
+
+    bool has_text = false;
+    for (const auto& part : response.message.content) {
+        if (const auto* text = std::get_if<TextContent>(&part)) {
+            if (!text->text.empty()) {
+                has_text = true;
+                break;
+            }
+        }
+    }
+    if (!has_text && response.message.tool_calls.empty()) {
+        throw ResponseParseError(
+            "Assistant response has empty content and no tool calls"
+        );
+    }
 
     if (choice.contains("finish_reason") &&
         choice["finish_reason"].is_string()) {
@@ -563,7 +586,20 @@ StrataClient::StrataClient(
         throw InvalidRequestError("Strata api_key_env must not be empty");
     }
 
-    if (config_.api_key_required) {
+    if (config_.api_key.has_value()) {
+        if (config_.api_key->empty()) {
+            if (config_.api_key_required) {
+                throw InvalidRequestError(
+                    "Strata API key must not be empty when provided"
+                );
+            }
+            api_key_.clear();
+        }
+        else {
+            api_key_ = *config_.api_key;
+        }
+    }
+    else if (config_.api_key_required) {
         const char* key = std::getenv(config_.api_key_env.c_str());
         if (key == nullptr || *key == '\0') {
             throw InvalidRequestError(

@@ -74,6 +74,19 @@ jobs:
               raise SystemExit("Mock server did not start within 30 seconds.")
           PY
 
+      - name: Run LLM connectivity probe (mock server)
+        shell: bash
+        run: |
+          export OGK_LLM_PROVIDER=ollama
+          export OGK_LLM_BASE_URL=http://127.0.0.1:8000
+          export OGK_LLM_MODEL=mock-echo-request
+          build/ogk_llm_probe --json
+          export OGK_LLM_PROVIDER=openai_compatible
+          export OGK_LLM_BASE_URL=http://127.0.0.1:8000/v1
+          export OGK_LLM_MODEL=mock-echo-request
+          export OGK_LLM_API_KEY=ci-dummy-key
+          build/ogk_llm_probe --json
+
       - name: Run CTest suite
         id: run-tests
         shell: bash
@@ -147,6 +160,21 @@ jobs:
             } catch { Start-Sleep -Milliseconds 500 }
           }
           if (-not $ready) { Write-Error "Mock server did not start"; exit 1 }
+
+      - name: Run LLM connectivity probe (mock server)
+        shell: pwsh
+        run: |
+          $env:OGK_LLM_PROVIDER = "ollama"
+          $env:OGK_LLM_BASE_URL = "http://127.0.0.1:8000"
+          $env:OGK_LLM_MODEL = "mock-echo-request"
+          & build\Debug\ogk_llm_probe.exe --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:OGK_LLM_PROVIDER = "openai_compatible"
+          $env:OGK_LLM_BASE_URL = "http://127.0.0.1:8000/v1"
+          $env:OGK_LLM_MODEL = "mock-echo-request"
+          $env:OGK_LLM_API_KEY = "ci-dummy-key"
+          & build\Debug\ogk_llm_probe.exe --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run tests
         shell: pwsh
@@ -244,6 +272,19 @@ jobs:
           else:
               raise SystemExit("Mock server did not start within 30 seconds.")
           PY
+
+      - name: Run LLM connectivity probe (mock server)
+        shell: msys2 {0}
+        run: |
+          export OGK_LLM_PROVIDER=ollama
+          export OGK_LLM_BASE_URL=http://127.0.0.1:8000
+          export OGK_LLM_MODEL=mock-echo-request
+          ./build/ogk_llm_probe.exe --json
+          export OGK_LLM_PROVIDER=openai_compatible
+          export OGK_LLM_BASE_URL=http://127.0.0.1:8000/v1
+          export OGK_LLM_MODEL=mock-echo-request
+          export OGK_LLM_API_KEY=ci-dummy-key
+          ./build/ogk_llm_probe.exe --json
 
       - name: Run CTest suite
         id: run-tests

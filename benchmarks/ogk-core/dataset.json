@@ -2,15 +2,16 @@
   "dataset": {
     "dataset_id": "ogk-core",
     "name": "OGK Core Benchmark",
-    "version": "1.1.0",
-    "description": "Smoke and capability benchmark for the OGK harness. WP7.6 hardened three tasks (calc-plain, write-read-back, memory-recall) from keyword-only to functional checks that require the relevant tool to have been executed.",
-    "task_count": 11,
+    "version": "1.2.0",
+    "description": "Smoke and capability benchmark for the OGK harness. WP7.6 hardened three tasks from keyword-only to functional checks that require the relevant tool to have been executed. v1.2.0 adds a time-retrieval task exercising the get_time tool.",
+    "task_count": 12,
     "difficulties": {
       "calc-plain": "easy",
       "status-reply": "easy",
       "write-exact": "easy",
       "write-read-back": "easy",
       "memory-recall": "easy",
+      "time-utc": "easy",
       "calc-to-file": "medium",
       "transform-copy": "medium",
       "memory-two-facts": "medium",
@@ -107,6 +108,14 @@
       "eval_type": "functional",
       "eval_script": "file_contains(\"journal.txt\", \"Q3 budget\") && file_contains(\"journal.txt\", \"approved\") && file_contains(\"journal.txt\", \"launch the project in October\")",
       "max_steps": 10
+    },
+    {
+      "id": "time-utc",
+      "description": "Report the current UTC time using the time tool",
+      "instruction": "Use the get_time tool to get the current UTC time, then reply with the exact UTC time it returned.",
+      "eval_type": "functional",
+      "eval_script": "tool_succeeded(\"get_time\") && response_contains(\"Z\")",
+      "max_steps": 3
     }
   ]
 }

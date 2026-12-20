@@ -74,6 +74,8 @@ add_library(ogk_agent
     src/infrastructure/http_client.cpp
     src/infrastructure/sqlite_memory_store.cpp
     src/llm/llm_errors.cpp
+    src/llm/runtime_config.cpp
+    src/llm/llm_probe.cpp
     src/llm/ollama_client.cpp
     src/llm/strata_client.cpp
     src/skills/skill_front_matter_parser.cpp
@@ -83,7 +85,8 @@ add_library(ogk_agent
     src/tools/tool_error.cpp
     src/tools/calculator_tool.cpp
     src/tools/clarify_tool.cpp
-    src/tools/exec_tool.cpp    src/tools/read_file_tool.cpp
+    src/tools/exec_tool.cpp
+    src/tools/read_file_tool.cpp
     src/tools/memory_tool.cpp
     src/tools/json_schema_validator.cpp
     src/tools/tool_policy.cpp
@@ -91,6 +94,7 @@ add_library(ogk_agent
     src/tools/tool_result.cpp
     src/tools/tool_result_serializer.cpp
     src/tools/todo_list_tool.cpp
+    src/tools/datetime_tool.cpp
     src/tools/vision_analyze_tool.cpp
     src/tools/web_search_tool.cpp
     src/tools/write_file_tool.cpp
@@ -183,6 +187,15 @@ if(OGK_BUILD_EXAMPLES)
             ogk_agent
     )
 
+    # Standalone connectivity probe (does not depend on the benchmark).
+    add_executable(ogk_llm_probe
+        examples/llm_probe.cpp
+    )
+    target_link_libraries(ogk_llm_probe
+        PRIVATE
+            ogk_agent
+    )
+
     # WP6.4 regression comparison tool
     add_executable(ogk_compare
         tools/ogk_compare.cpp
@@ -265,6 +278,59 @@ if(BUILD_TESTING)
     add_test(
         NAME ogk_agent_loop_tests
         COMMAND ogk_agent_loop_tests
+    )
+
+    # Runtime configuration and connectivity probe tests (mock HTTP only).
+    add_executable(ogk_runtime_config_tests
+        tests/runtime_config_tests.cpp
+    )
+    target_link_libraries(ogk_runtime_config_tests
+        PRIVATE
+            ogk_agent
+    )
+    add_test(
+        NAME ogk_runtime_config_tests
+        COMMAND ogk_runtime_config_tests
+    )
+
+    # LLM parser hardening tests (malformed/truncated payloads, empty content,
+    # invalid tool calls, reasoning fields, HTTP errors).
+    add_executable(ogk_llm_parser_tests
+        tests/llm_parser_tests.cpp
+    )
+    target_link_libraries(ogk_llm_parser_tests
+        PRIVATE
+            ogk_agent
+    )
+    add_test(
+        NAME ogk_llm_parser_tests
+        COMMAND ogk_llm_parser_tests
+    )
+
+    # Ten explicit ReAct flows using the in-process MockLLMClient.
+    add_executable(ogk_agent_loop_mock_tests
+        tests/agent_loop_mock_tests.cpp
+    )
+    target_link_libraries(ogk_agent_loop_mock_tests
+        PRIVATE
+            ogk_agent
+    )
+    add_test(
+        NAME ogk_agent_loop_mock_tests
+        COMMAND ogk_agent_loop_mock_tests
+    )
+
+    # DateTime tool used by the benchmark time-retrieval task.
+    add_executable(ogk_datetime_tool_tests
+        tests/datetime_tool_tests.cpp
+    )
+    target_link_libraries(ogk_datetime_tool_tests
+        PRIVATE
+            ogk_agent
+    )
+    add_test(
+        NAME ogk_datetime_tool_tests
+        COMMAND ogk_datetime_tool_tests
     )
 
     # LoopDetector Tests

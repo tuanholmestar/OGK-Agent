@@ -357,6 +357,15 @@ void AgentLoop::run_impl(const AgentRunRequest& request, RunContext& context, Ag
                     final_content += text->text;
                 }
             }
+            if (final_content.empty()) {
+                result.termination_reason = TerminationReason::InvalidLLMResponse;
+                notify_observers(AgentEvent{
+                    .type = AgentEventType::RunTerminated,
+                    .step_index = context.llm_calls,
+                    .termination_reason = result.termination_reason
+                }, result);
+                return;
+            }
             result.termination_reason = TerminationReason::Completed;
             result.final_response = std::move(final_content);
             notify_observers(AgentEvent{

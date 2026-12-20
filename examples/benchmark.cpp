@@ -1,6 +1,6 @@
 #include <ogk/harness/batch_runner.hpp>
 #include <ogk/harness/task_definition.hpp>
-#include <ogk/llm/ollama_client.hpp>
+#include <ogk/llm/runtime_config.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -27,7 +27,21 @@ int main(int argc, char* argv[]) {
     const std::filesystem::path output_root = argc > 2 ?
         std::filesystem::path(argv[2]) :
         std::filesystem::path("benchmark_results");
-    const std::string model = argc > 3 ? argv[3] : env_or("OGK_MODEL", "llama3.1");
+
+    ogk::llm::RuntimeConfig config;
+    try {
+        config = ogk::llm::load_runtime_config(
+            ogk::llm::process_environment()
+        );
+    }
+    catch (const std::exception& error) {
+        std::cerr << "Failed to load LLM runtime configuration: " << error.what() << '\n';
+        return 2;
+    }
+
+    if (argc > 3 && !std::string(argv[3]).empty()) {
+        config.model = argv[3];
+    }
 
     std::vector<ogk::harness::TaskDefinition> tasks;
     try {
@@ -42,19 +56,26 @@ int main(int argc, char* argv[]) {
         return 2;
     }
 
-    ogk::llm::OllamaClientConfig client_config;
-    client_config.base_url = env_or("OGK_OLLAMA_BASE_URL", "http://localhost:11434");
-    client_config.model = model;
-    ogk::llm::OllamaClient client(client_config);
+    std::unique_ptr<ogk::llm::LLMClient> client;
+    try {
+        client = ogk::llm::make_llm_client(config);
+    }
+    catch (const std::exception& error) {
+        std::cerr << "Failed to construct LLM client: " << error.what() << '\n';
+        return 2;
+    }
 
     ogk::harness::HarnessConfig harness_config;
-    harness_config.model = model;
+    harness_config.model = config.model;
     harness_config.workspace_root = output_root / "workspaces";
     harness_config.skills_directory = "skills";
     harness_config.agent_config.chat_options.temperature = 0.0;
+    if (config.temperature.has_value()) {
+        harness_config.agent_config.chat_options.temperature = *config.temperature;
+    }
     harness_config.agent_config.chat_options.seed = 42;
 
-    ogk::harness::HarnessRunner runner(client, harness_config);
+    ogk::harness::HarnessRunner runner(*client, harness_config);
     ogk::harness::BatchRunner batch_runner(runner);
 
     std::ifstream dataset_file(dataset_path);
@@ -81,7 +102,7 @@ int main(int argc, char* argv[]) {
     const std::filesystem::path output_directory = output_root /
         ("run-" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()));
 
-    std::cout << "Running benchmark with model: " << model << '\n';
+    std::cout << "Running benchmark with model: " << config.model << '\n';
     std::cout << "Dataset: " << dataset_id << " v" << dataset_version << '\n';
     std::cout << "Output directory: " << output_directory.string() << '\n';
     std::cout << "Workspace root: " << harness_config.workspace_root.string() << '\n';
