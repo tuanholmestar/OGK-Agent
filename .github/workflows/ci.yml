@@ -158,32 +158,20 @@ jobs:
       - name: Start mock Ollama server
         shell: pwsh
         run: |
-          $proc = Start-Process python -ArgumentList "tests/mock_server.py" -PassThru -RedirectStandardOutput mock_server.log -RedirectStandardError mock_server.err
-          $proc.Id | Set-Content mock_server.pid
-          $deadline = (Get-Date).AddSeconds(30)
-          $ready = $false
-          while ((Get-Date) -lt $deadline) {
-            try {
-              # Real HTTP readiness probe: a TCP connect alone does not prove
-              # the HTTP server can serve a request.
-              $resp = Invoke-WebRequest -Uri "http://127.0.0.1:8000/health" -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
-              if ($resp.StatusCode -eq 200) { $ready = $true; break }
-            } catch { Start-Sleep -Milliseconds 500 }
-          }
-          if (-not $ready) { Write-Error "Mock server did not become HTTP-ready"; exit 1 }
-          # Verify the server can serve a real POST request, not just GET /health.
-          $probeBody = '{"model":"mock-echo-request","messages":[{"role":"user","content":"ping"}]}'
-          $resp2 = Invoke-WebRequest -Uri "http://127.0.0.1:8000/api/chat" -Method Post -Body $probeBody -ContentType "application/json" -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop
-          if ($resp2.StatusCode -ne 200) { Write-Error "Mock server failed POST /api/chat"; exit 1 }
+          ./tests/ensure_mock_server.ps1
 
       - name: Run LLM connectivity probe (mock server)
         shell: pwsh
         run: |
+          ./tests/ensure_mock_server.ps1
+          if ($LASTEXITCODE -ne 0) { Write-Error "ensure mock server (pre-probe 1) failed"; exit 1 }
           $env:OGK_LLM_PROVIDER = "ollama"
           $env:OGK_LLM_BASE_URL = "http://127.0.0.1:8000"
           $env:OGK_LLM_MODEL = "mock-echo-request"
           & build\Debug\ogk_llm_probe.exe --json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./tests/ensure_mock_server.ps1
+          if ($LASTEXITCODE -ne 0) { Write-Error "ensure mock server (pre-probe 2) failed"; exit 1 }
           $env:OGK_LLM_PROVIDER = "openai_compatible"
           $env:OGK_LLM_BASE_URL = "http://127.0.0.1:8000/v1"
           $env:OGK_LLM_MODEL = "mock-echo-request"
@@ -193,7 +181,10 @@ jobs:
 
       - name: Run tests
         shell: pwsh
-        run: ctest --test-dir build -C Debug --output-on-failure
+        run: |
+          ./tests/ensure_mock_server.ps1
+          if ($LASTEXITCODE -ne 0) { Write-Error "ensure mock server (pre-test) failed"; exit 1 }
+          ctest --test-dir build -C Debug --output-on-failure
 
       - name: Show mock server log on failure
         if: failure()
@@ -210,6 +201,10 @@ jobs:
             $pidToKill = Get-Content mock_server.pid
             Stop-Process -Id $pidToKill -Force -ErrorAction SilentlyContinue
           }
+          try {
+            Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue |
+              ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
+          } catch { }
 
   build-and-test-windows-msys2:
     name: Build and test (Windows MSYS2 UCRT64 + GCC)
