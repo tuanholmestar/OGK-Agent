@@ -28,13 +28,18 @@ Legend: [ ] = to verify/complete, ✅ = evidenced done, BLOCKED = cannot verify 
       wrappers); script paths converted to MSYS2 form (POSIX python OR MSYSTEM),
       exe path normalized in wrappers; full build BUILD_EXIT=0; conversion
       verified cross-platform. Commits `b58fde9`, `6447a56`.
-- [x] **Cross-platform CI green on latest commit (`6447a56`)** — Run #157
+- [x] **Cross-platform CI green on latest commit (`6447a56`)** — Run ID 50473418790
       (https://github.com/tuanholmestar/OGK-Agent/actions/runs/50473418790) SUCCESS:
-      MSYS2 PASS, Ubuntu PASS, MSVC PASS, C++26 PASS.
+      Windows MSYS2 UCRT64 + GCC: PASS (CTest suite PASS)
+      Ubuntu 24.04: PASS (CTest suite PASS)
+      Windows MSVC + vcpkg: PASS
+      C++26 P2741R3 (Clang 18): PASS
+      Verified via GitHub Actions API: conclusion=success, all 4 jobs completed.
 - [ ] **Live Cerebras real-model verification** — requires credential + verified
       endpoint/model. BLOCKED/NOT RUN here.
-- [ ] Full CTest pass in CI (some local executions blocked by host AppControl
-      4551). CI authoritative.
+- [x] Full CTest pass in CI (Run ID 50473418790, commit `6447a56`) — CTest suite
+      step succeeded on Windows MSYS2 UCRT64 + GCC and Ubuntu 24.04 jobs.
+      Some local executions blocked by host AppControl 4551. CI authoritative.
 
 ## Suggested
 

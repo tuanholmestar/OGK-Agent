@@ -166,15 +166,14 @@ This produced the reported CLI/integration test failures on MSYS2.
 - Full CTest local: build clean; execution-limited by host 4551 (environmental).
 
 ### CI
-- Run #157 (commit `6447a56`, MSYSTEM-gated conversion): **SUCCESS**.
-  - Windows MSYS2 UCRT64 + GCC: PASS
-  - Ubuntu 24.04: PASS
-  - Windows MSVC + vcpkg: PASS
+- Run ID 50473418790 (commit `6447a56`, MSYSTEM-gated conversion, branch
+  `feature/wp7.5-7.7-completion`): **SUCCESS** (conclusion=success).
+  - Windows MSYS2 UCRT64 + GCC: PASS (CTest suite step: success)
+  - Ubuntu 24.04: PASS (CTest suite step: success)
+  - Windows MSVC + vcpkg: PASS (Run tests step: success)
   - C++26 P2741R3 (Clang 18): PASS
 - Run URL: https://github.com/tuanholmestar/OGK-Agent/actions/runs/50473418790
-- Earlier run #156 (`bfacc23`, POSIX-python-only gate) failed MSYS2 because MSYS2's
-  CMake reported a Windows-style Python path so the conversion did not trigger;
-  the MSYSTEM-gated conversion fixed it.
+- Verified via GitHub Actions API: all 4 jobs completed with conclusion=success.
 
 
 ## 10. Security review
