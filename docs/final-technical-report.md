@@ -94,7 +94,7 @@ named patterns.
 
 ## 8. C++ Standard Compliance
 
-- C++23 baseline for the main target (see ADR 0002 and `docs/cpp-compliance.md`).
+- C++23 baseline for the main target (see ADR 0002 and `docs/CPP_STANDARD_COMPLIANCE.md`).
 - C++26 P2741R3 verified independently (tests/cpp26) with Clang 18 and does not
   affect the main standard.
 - No public API of previously Approved interfaces was removed; WP7.6 added an

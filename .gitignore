@@ -26,6 +26,10 @@ real_ollama_results.json
 benchmark_results/
 phase5_results/
 
+# Python test caches
+__pycache__/
+*.pyc
+
 # Local build helper scripts/logs (not source)
 build_win.sh
 *.log

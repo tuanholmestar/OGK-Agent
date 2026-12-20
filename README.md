@@ -1,140 +1,176 @@
 ﻿# OGK-Agent
 
-A modular C++ AI agent framework using the Ollama API.
+A modular C++23 AI-agent framework with a generic LLM client layer, a
+policy-aware tool system, a skill system, a ReAct agent loop, loop detection,
+and a harness/evaluation/benchmark pipeline. It works with Ollama and with
+OpenAI-compatible/Strata endpoints (including Cerebras/Qwen4 targets).
 
-The project is developed incrementally, with clear boundaries between the
-LLM Client, Tool System, Skill System, Agent Core, and Harness & Evaluation.
-
-See [Architecture Overview](docs/architecture.md) for the approved
+The project is developed incrementally with clear boundaries between the LLM
+Client, Tool System, Skill System, Agent Core, Environment, and Harness &
+Evaluation. See [Architecture Overview](docs/architecture.md) for the approved
 Architecture v1.0 boundaries and principles.
 
-## Project Status
+## Project status
 
-- [x] Repository and CMake Foundation
+- [x] Repository and CMake foundation
 - [x] Phase 2: LLM Client & Infrastructure
 - [x] Phase 3: Tool System & Skill System
 - [x] Phase 4: Agent Core
 - [x] Phase 5: Harness & Evaluation
-- [ ] Phase 6: Integration & Benchmark
+- [x] Phase 6: Benchmark & Run Management (mock/CI; live backend BLOCKED)
+- [x] C++17/20/23 compliance and isolated C++26 P2741R3 verification
+- [x] CI: Ubuntu GCC, Windows MSYS2 UCRT64 GCC, Windows MSVC+vcpkg, Clang 18 C++26
+- [ ] Live Strata/Qwen4 integration and live benchmark (BLOCKED without credentials/endpoint)
+
+Implementation and verification status, including the distinction between
+mock/CI and live runs, is in
+[`docs/development/IMPLEMENTATION_STATUS.md`](docs/development/IMPLEMENTATION_STATUS.md)
+and [`docs/development/FINAL_AUDIT_REPORT.md`](docs/development/FINAL_AUDIT_REPORT.md).
 
 ### Current implementation
 
-Phase 2 provides:
+- Generic `LLMClient`, `OllamaClient`, and `StrataClient` (OpenAI-compatible
+  Chat Completions) with request/response/tool-call/usage models, configuration,
+  timeouts, response limits, HTTP/error mapping, and environment-based keys.
+- Tool system with `ToolRegistry`, `ToolPolicy`, argument/schema validation,
+  result serialization, and executable/file/web/memory/calculator tools, plus
+  extended `clarify`, `todo_list`, and `vision_analyze` tools.
+- Skill system with front-matter/Markdown loading, keyword/multi-skill
+  selection, and prompt injection; three substantive skills.
+- ReAct `AgentLoop` with tool calling, conversation history, max steps/tool
+  budget, generic repeat and ping-pong loop detection, observers/step hooks,
+  and graceful termination.
+- Harness/evaluation: `HarnessRunner`, `BatchRunner`, `Step`/`Trajectory`,
+  keyword and functional-DSL evaluators (including tool-verified predicates),
+  JSON export, regression comparison, SQLite history, and a dashboard.
+- Benchmark `ogk-core` v1.1.0 with 11 tasks (5 easy, 4 medium, 2 hard),
+  `ogk_benchmark`, `ogk_compare`, and `ogk_history`.
+- C++23 project standard with 6 C++17, 3 C++20, and 2 C++23 verified features;
+  independent C++26 P2741R3 compile/run target and CI job. See
+  [C++ standards compliance](docs/CPP_STANDARD_COMPLIANCE.md).
 
-- Generic `LLMClient` interface.
-- Ollama API implementation through `OllamaClient`.
-- Request, response, message, and tool-calling data models.
-- Configuration and error handling.
-- Unit tests and HTTP integration tests.
-- GitHub Actions CI workflow.
+> Local note: on some hosts, Windows Application Control (Device Guard/WinError
+> 4551) can block execution of freshly built unsigned test binaries even when
+> the build succeeds. GitHub Actions CI is the authoritative execution
+> environment. Build success and CI/test results are distinguished from local
+> execution blocks in the status/audit docs.
 
-Phase 5 provides the Harness & Evaluation layer (`ogk::harness`):
-task definitions/loading, trajectory export (schema v1), keyword and
-functional-DSL evaluators, `HarnessRunner`, and sequential `BatchRunner`
-with summary metrics. See
-[Phase 5 Design](docs/phase-5-design.md) and
-[Phase 5 Handover](docs/phase-5-handover.md).
+## Tools
 
-Phase 6 (in progress) adds the `ogk-core` benchmark dataset (11 tasks) and run
-management (WP6.2), response predicates (`response_contains`,
-`response_not_contains`, `response_equals`) for the functional-DSL
-evaluator (WP6.3), the `ogk_compare` regression comparison tool (WP6.4)
-for manifest/trajectory diffs and performance-threshold reporting between
-two benchmark runs, and benchmark history persistence in SQLite with
-historical/trend queries, a standalone HTML dashboard, and the
-`ogk_history` CI/CD CLI (WP6.5). See [Phase 6 Design](docs/phase-6-design.md).
-Optional benchmark example: build with `-DOGK_BUILD_EXAMPLES=ON` and run
-`ogk_phase5_benchmark [tasks.json] [output_dir] [model]`; compare runs with
-`ogk_compare <baseline_dir> <candidate_dir>` (exit 0 = no regression,
-1 = regression, 2 = error); record and query run history with
-`ogk_history import|list|show|trend|overview|dashboard` (exit 0 = success,
-  2 = invalid input, 3 = runtime/database error; `--format json` for CI).
+| Tool | Name | Purpose / notes |
+|------|------|-----------------|
+| ExecTool | `exec` | Runs a configured executable with an argument vector (no shell), policy/environment allowlist, timeout, output limits, workspace working directory. Not a complete sandbox. |
+| ReadFileTool | `read_file` | Reads a file inside the Environment workspace root (relative paths only). |
+| WriteFileTool | `write_file` | Writes a file inside the Environment workspace root. |
+| WebSearchTool | `web_search` | Calls a configured search HTTP endpoint with timeouts/response limits and JSON/error handling; endpoint/API behavior depends on configuration. |
+| MemorySaveTool | `memory_save` | Stores a fact in the SQLite memory store. |
+| MemorySearchTool | `memory_search` | Searches the SQLite memory store. |
+| CalculatorTool | `calculator` | Evaluates arithmetic expressions with validation. |
+| ClarifyTool | `clarify` | Requests clarification/user interaction when needed. |
+| TodoListTool | `todo_list` | Manages a todo/plan list for multi-step work. |
+| VisionAnalyzeTool | `vision_analyze` | Analyzes image input/bytes when the backend/model supports it. |
 
-### WP7.5 / WP7.6 additions
+Tool availability/permissions are controlled by the composition root and
+`ToolPolicy` (allow/deny). `ExecTool` is not a complete sandbox; see
+[SECURITY](docs/SECURITY.md) and the tool/environment documentation. Tool
+executable allowlists, file workspace roots, and policy configuration are
+deployment settings, not LLM arguments.
 
-WP7.5 added a second `LLMClient` implementation, `StrataClient`
-(OpenAI-compatible Chat Completions), usable with Cerebras
-(`qwen4-35b-a3b-balanced`) or a self-hosted Strata endpoint. See
-[Cerebras Integration](docs/cerebras-integration.md) for the protocol,
-configuration, supported features, and what is blocked/not verified.
+## Skills
 
-WP7.6 hardened the benchmark evaluators: added `Blocked` evaluation status
-(never counted as PASS), added tool-aware functional predicates
-(`tool_called`, `tool_succeeded`) that require trajectory evidence, and upgraded
-three dataset tasks (`calc-plain`, `write-read-back`, `memory-recall`) from
-keyword-only to functional checks that require the relevant tool to have run.
-Dataset version is now 1.1.0 (all 11 tasks and difficulty distribution preserved).
+| Skill | File | Use |
+|-------|------|-----|
+| file_management | `skills/file_management.md` | Safe read/write/transform workflow within the workspace. |
+| problem_solving | `skills/problem_solving.md` | Reproduce, diagnose, make a minimal fix, and verify. |
+| web_research | `skills/web_research.md` | Research/search workflow with source/evidence discipline. |
 
-> Note on local execution: on some hosts, Windows Application Control (Device
-> Guard, WinError 4551) can block execution of freshly built unsigned test
-> binaries even though the build succeeds. GitHub Actions CI (Ubuntu) is the
-> authoritative execution environment. See the handover report for details.
+Skills are loaded from `skills/`, selected by keywords/metadata, and injected
+into the system prompt by `SkillInjector`. Selection is keyword/front-matter
+based (no embedding/semantic ranking).
 
 ## Backend configuration
 
 OGK-Agent talks to any backend that implements `LLMClient`. Today that is:
 
-- **Ollama** (local, OpenAI-style `/api/chat` via `OllamaClient`), and
-- **Strata / Cerebras** (OpenAI-compatible `/v1/chat/completions` via
-  `StrataClient`). The Cerebras target model is `qwen4-35b-a3b-balanced`.
+- **Ollama** (local, `/api/chat` via `OllamaClient`).
+- **Strata / Cerebras / any OpenAI-compatible** `/v1/chat/completions` endpoint
+  via `StrataClient`. The current Cerebras default model is
+  `qwen4-35b-a3b-balanced`; the prompt reference model ID is
+  `smtek/Qwen4-35B-A3B:IQ4_XS` — set `OGK_CEREBRAS_MODEL` to use it if your
+  endpoint exposes that ID.
 
-Environment variables (names are unified with the code):
+Environment variables (names unified with the code):
 
 | Variable | Purpose | Default |
 |----------|---------|--------|
-| `OGK_CEREBRAS_API_KEY` | API key read by `StrataClient` (its `api_key_env`) | (none; read from env only) |
-| `OGK_CEREBRAS_BASE_URL` | Cerebras/OpenAI-compatible base URL or prefix (e.g. `https://api.cerebras.ai/v1`) | see docs |
-| `OGK_CEREBRAS_MODEL` | Model id | `qwen4-35b-a3b-balanced` |
+| `OGK_CEREBRAS_API_KEY` | API key read by `StrataClient` (default `api_key_env`) | (none; env only) |
+| `OGK_CEREBRAS_BASE_URL` | Base URL/prefix for an OpenAI-compatible endpoint, e.g. `https://api.cerebras.ai/v1` | required by your configuration |
+| `OGK_CEREBRAS_MODEL` | Model ID | `qwen4-35b-a3b-balanced` |
 | `STRATA_API_KEY` | Alternative key name if you override `StrataClientConfig::api_key_env` | (none) |
 | `OGK_OLLAMA_BASE_URL` | Ollama base URL | `http://localhost:11434` |
 | `OGK_MODEL` | Model tag for Ollama/real tests | (none) |
+| `OGK_REAL_CEREBRAS` | Enables the opt-in live Cerebras test | unset |
+| `OGK_REAL_OLLAMA` | Enables the opt-in live Ollama test | unset |
 
 > **Provider selection:** There is no provider factory or composition root that
-> switches backend via `OGK_LLM_PROVIDER`. That variable is **not implemented**.
-> To use a backend, construct the corresponding client (`OllamaClient` or
-> `StrataClient`) in your own code / example and pass it to the agent. The
-> `StrataClient` reads its key from the env var named by
-> `StrataClientConfig::api_key_env` (default `OGK_CEREBRAS_API_KEY`; override to
-> `STRATA_API_KEY` for self-hosted if you prefer).
+> switches backends via `OGK_LLM_PROVIDER`. That variable is **not implemented**.
+> Construct the corresponding client (`OllamaClient` or `StrataClient`) in your
+> code/example and pass it to the agent. `StrataClient` reads its key from the
+> env var named by `StrataClientConfig::api_key_env`
+> (default `OGK_CEREBRAS_API_KEY`; override to `STRATA_API_KEY` for a
+> self-hosted endpoint if you prefer).
 
-Never hardcode or commit API keys. The clients read credentials from the
-environment and never log them. See
-[Cerebras Integration](docs/cerebras-integration.md) for the exact client config
-struct and the BLOCKED live-testing status.
+Never hardcode or commit API keys. Clients read credentials from the environment
+and never log them. See [Cerebras Integration](docs/cerebras-integration.md)
+and [SECURITY](docs/SECURITY.md).
 
 ## Ollama configuration
 
-Ollama remains supported via `OllamaClient`. Start a server (`ollama serve`), ensure
-the model is installed (`ollama pull <model>`), and set `OGK_OLLAMA_BASE_URL` if
-it is not `http://localhost:11434`. Real-model tests are opt-in.
+Ollama remains supported via `OllamaClient`. Start a server (`ollama serve`),
+ensure the model is installed (`ollama pull <model>`), and set
+`OGK_OLLAMA_BASE_URL` if it is not `http://localhost:11434`. Real-model tests
+are opt-in and runtime-skipped unless enabled.
 
-## Run live model tests
+## Live Strata / Qwen4 integration checkpoints
 
-Live provider tests require credentials and a reachable endpoint and are
-opt-in. They are not part of normal CI. If no credential is available, the code
-and mock tests still complete; live items are reported `BLOCKED`/`NOT RUN`. See
-the handover report for the exact commands and for host Application Control
-constraints that may block local execution of unsigned binaries (CI is authoritative).
+Live integration is opt-in and requires a reachable endpoint plus credentials.
+It is not part of normal CI and must not be marked PASS unless actually run.
+
+1. **Connectivity** — verify base URL, auth, model ID, request/response format,
+   and HTTP status.
+2. **Tool calling** — verify the model emits tool calls in the format the
+   parser supports; check malformed/non-tool responses.
+3. **ReAct** — ask for `25 * 4`; verify the model selects `calculator`, the
+   agent executes it, the tool result is returned to history, and the final
+   answer is `100`.
+4. **Multi-tool** — verify a task requiring at least two sequential tools.
+5. **Benchmark** — run the 11-task benchmark on the real model if available;
+   record success rate, latency, token usage (only if provided), and failures.
+
+If the endpoint/Kaggle workspace is offline: do not block coding; mark live
+tests BLOCKED/NOT RUN. The mock/CI suite still validates the framework.
 
 ## Requirements
 
 - CMake 3.20 or newer
-- C++23-compatible compiler (GCC, Clang, or MSVC)
+- C++23-compatible compiler/standard library with required C++23 features
+  (GCC 13+/libstdc++ 13+, recent MSVC, or Clang with a C++23-capable STL)
 - libcurl (development headers)
 - SQLite3 (development headers)
-- nlohmann/json 3.11.3 or newer
-- Python 3 for the integration-test mock server
+- nlohmann/json 3.11.3 or newer (system or pinned FetchContent fallback)
+- Python 3 for integration-test mock server/CLI wrappers
 
-The project uses C++23 as its main C++ standard.
-C++26 P2741R3 is an optional extension verified independently with Clang 18;
-it does not change the project-wide standard. See
-[C++26 testing](#c26-testing) below.
+The project uses C++23 as its main C++ standard. C++26 P2741R3 is an optional
+extension verified independently with Clang 18; it does not change the
+project-wide standard. See [C++26 testing](#c26-testing) and
+[CPP_STANDARD_COMPLIANCE](docs/CPP_STANDARD_COMPLIANCE.md).
 
 ## Supported platforms
 
 - Ubuntu 24.04 + GCC (primary Linux platform)
 - Windows + MSYS2 UCRT64 + GCC (primary Windows platform)
-- Windows + MSVC + vcpkg (additional validation, preserved in CI)
+- Windows + MSVC + vcpkg (additional validation)
+- Clang 18 for the isolated C++26 verification job
 
 ## Build — Ubuntu 24.04
 
@@ -143,62 +179,40 @@ Install dependencies:
 ```sh
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
-  build-essential \
-  cmake \
-  libcurl4-openssl-dev \
-  libsqlite3-dev \
-  nlohmann-json3-dev \
-  libssl-dev \
-  python3
+  build-essential cmake ninja-build \
+  libcurl4-openssl-dev libsqlite3-dev \
+  nlohmann-json3-dev libssl-dev python3
 ```
 
 Configure (Debug):
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DOGK_BUILD_EXAMPLES=ON
-```
-
-Build:
-
-```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DBUILD_TESTING=ON -DOGK_BUILD_EXAMPLES=ON
 cmake --build build --parallel
 ```
+
+See [docs/development/BUILD.md](docs/development/BUILD.md) for MSVC/vcpkg,
+Clang, release, options, and troubleshooting.
 
 ## Build — Windows MSYS2 UCRT64 + GCC
 
-Prerequisite: install [MSYS2](https://www.msys2.org/), then open the
-**UCRT64** environment (`ucrt64` shell). Install required packages:
+Use the UCRT64 shell and install the toolchain/dependencies (curl, sqlite3,
+nlohmann-json, python, ninja, git):
 
 ```sh
-pacman -S mingw-w64-ucrt-x86_64-gcc \
-          mingw-w64-ucrt-x86_64-cmake \
-          mingw-w64-ucrt-x86_64-ninja \
-          mingw-w64-ucrt-x86_64-curl \
-          mingw-w64-ucrt-x86_64-sqlite3 \
-          mingw-w64-ucrt-x86_64-nlohmann-json \
-          python git
-```
-
-Configure (Debug) using the Ninja generator:
-
-```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DOGK_BUILD_EXAMPLES=ON
-```
-
-Build:
-
-```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DBUILD_TESTING=ON -DOGK_BUILD_EXAMPLES=ON
 cmake --build build --parallel
+export PATH="/ucrt64/bin:$PATH"
+ctest --test-dir build --output-on-failure
 ```
 
-Ensure `/ucrt64/bin` is on `PATH` when running the built executables and tests,
-so the MSYS2 runtime and dependency DLLs (libcurl, SQLite, libwinpthread) are
-discoverable. Linking alone does not prove an executable can run.
+Ensure `/ucrt64/bin` and dependency DLL directories are on `PATH`. On hosts
+with Application Control, execution of freshly built unsigned binaries may be
+blocked with `WinError 4551`; CI is authoritative.
 
 ## Build — Windows MSVC + vcpkg
-
-Additional validation platform. From a developer PowerShell with vcpkg
-available:
 
 ```powershell
 vcpkg install curl sqlite3 nlohmann-json --triplet x64-windows
@@ -206,16 +220,17 @@ cmake -S . -B build -DBUILD_TESTING=ON -DOGK_BUILD_EXAMPLES=ON `
   -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
   -DVCPKG_TARGET_TRIPLET=x64-windows
 cmake --build build --config Debug --parallel
+ctest --test-dir build -C Debug --output-on-failure
 ```
 
-This is distinct from Windows MSYS2 UCRT64 + GCC and is not a substitute for it.
+This is distinct from MSYS2 UCRT64 + GCC and is not a substitute for it.
 
 ## C++26 testing
 
-No C++26 target is part of the standard build. The project-wide standard remains
-C++23. The C++26 feature P2741R3 (user-generated `static_assert` messages) is
-verified independently with a dedicated target that never links the framework
-library and never changes the C++23 setting:
+No C++26 target is part of the standard build. The project-wide standard
+remains C++23. P2741R3 (user-generated `static_assert` messages) is verified
+independently with a dedicated target that never links the framework library
+and never changes the C++23 setting:
 
 ```sh
 cmake -S . -B build-cpp26 \
@@ -225,62 +240,80 @@ cmake --build build-cpp26 --target ogk_cpp26_compile_test
 ctest --test-dir build-cpp26 -R ogk_cpp26_compile_test --output-on-failure
 ```
 
-The same check can be compiled directly:
+Direct compile:
 
 ```sh
 clang++-18 -std=c++2c -Wall -Wextra -Wpedantic -pedantic-errors \
   -c tests/cpp26/p2741_static_assert.cpp -o p2741_static_assert.o
 ```
 
-See [C++ standards compliance](docs/cpp-compliance.md) for the full
-C++17/C++20/C++23/C++26 feature inventory.
+See [C++ standards compliance](docs/CPP_STANDARD_COMPLIANCE.md) for the full
+inventory and compatibility matrix.
 
 ## Run tests
 
-CTest starts and stops the local mock Ollama server automatically for the
-integration tests:
+CTest starts/stops the local mock Ollama server automatically for integration
+tests:
 
 ```sh
 ctest --test-dir build --output-on-failure
 ```
 
-On Windows MSYS2 UCRT64, make sure `/ucrt64/bin` is on `PATH` before running
-ctest so dependency DLLs are found:
+On Windows MSYS2 UCRT64, ensure `/ucrt64/bin` is on `PATH` first so dependency
+DLLs are found.
+
+The suite includes unit, agent-loop, loop-detector, exec-tool, harness,
+comparison, history, memory-store, mock HTTP integration, harness HTTP
+integration, platform-native environment, CLI (when examples are built), and
+opt-in live targets (not run by default). Integration tests use a local mock
+HTTP server and do not require a running Ollama model. Platform-specific tests
+run on their respective OS; live tests skip (exit 77) unless explicitly
+enabled.
+
+## Benchmark
+
+Build with examples enabled, then run the batch benchmark against a configured
+backend (Ollama by default in the example; use a Strata-enabled example/client
+for a Strata endpoint):
 
 ```sh
-export PATH="/ucrt64/bin:$PATH"
-ctest --test-dir build --output-on-failure
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_TESTING=ON -DOGK_BUILD_EXAMPLES=ON
+cmake --build build --parallel
+./build/ogk_benchmark benchmarks/ogk-core/dataset.json <output_dir> <model>
 ```
 
-The test suite contains:
+Outputs include `run_manifest.json`, `batch_summary.json`, and
+`trajectory_<task_id>.json`. Compare runs or inspect history:
 
-- `ogk_unit_tests`
-- `ogk_agent_loop_tests`
-- `ogk_loop_detector_tests`
-- `ogk_exec_tool_tests`
-- `ogk_harness_tests`
-- `ogk_comparison_tests`
-- `ogk_history_tests`
-- `ogk_memory_store_tests`
-- `ogk_integration_tests`
-- `ogk_harness_integration_tests`
-- `ogk_compare_cli_tests` (when examples are built)
-- `ogk_history_cli_tests` (when examples are built)
-- `ogk_native_environment_linux_tests` (Linux only)
-- `ogk_native_environment_windows_tests` (Windows only)
+```sh
+./build/ogk_compare <baseline_dir> <candidate_dir> [--format json]
+./build/ogk_history import <run_dir> --database ogk_history.db
+./build/ogk_history trend --database ogk_history.db --format json
+./build/ogk_history dashboard --database ogk_history.db --output dashboard.html
+```
 
-The integration tests use a mock HTTP server. They do not require a running
-Ollama model. Python 3 is required to run the integration-test server.
-
-Platform-specific tests are not skipped or removed: the Linux NativeEnvironment
-test runs only on Linux, and the Windows NativeEnvironment test runs only on
-Windows.
+See [benchmarks/README.md](benchmarks/README.md) for schemas, exit codes,
+thresholds, history/dashboard behavior, and the mock/local/live distinction.
+Live benchmark success rates are not claimed unless a real backend run was
+performed; the checked-in benchmark report records BLOCKED/NOT RUN.
 
 ## Documentation
 
 - [Architecture](docs/architecture.md)
-- [Phase 2 Interface Specification](docs/phase-2-interface-spec.md)
-- [Phase 2 Handover](docs/phase-2-handover.md)
-- [Phase 5 Design](docs/phase-5-design.md)
-- [Phase 5 Handover](docs/phase-5-handover.md)
-- [C++ Standards Compliance](docs/cpp-compliance.md)
+- [C++ Standards Compliance](docs/CPP_STANDARD_COMPLIANCE.md)
+- [Build and Development Guide](docs/development/BUILD.md)
+- [Implementation Status](docs/development/IMPLEMENTATION_STATUS.md)
+- [Final Audit Report](docs/development/FINAL_AUDIT_REPORT.md)
+- [Security](docs/SECURITY.md)
+- [Changelog](docs/CHANGELOG.md)
+- [Cerebras/Strata Integration](docs/cerebras-integration.md)
+- [Benchmarks](benchmarks/README.md)
+- [Diagrams](docs/diagrams/class-diagram.md), [agent run sequence](docs/diagrams/agent-run-sequence.md), [batch evaluation sequence](docs/diagrams/batch-evaluation-sequence.md), [component diagram](docs/diagrams/component-diagram.md)
+- [ADRs](docs/adr/0001-architecture-v1.md), [CPP standard](docs/adr/0002-cpp-standard.md), [build system](docs/adr/0003-build-system.md)
+- Phase interface/design/handover documents under `docs/`
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for branch/commit conventions, build/test
+expectations, and the PR checklist.
