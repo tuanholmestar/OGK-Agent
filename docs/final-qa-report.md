@@ -167,10 +167,13 @@ This produced the reported CLI/integration test failures on MSYS2.
 
 ### CI
 
-Latest delivery code commit `cb8b0f3`: Run ID 50600193508
+Latest delivery code commit `a308b1f` (pushed to
+`origin/feature/wp7.5-7.7-completion`); last CI-verified commit `cb8b0f3`:
+Run ID 50600193508
 (https://github.com/tuanholmestar/OGK-Agent/actions/runs/50600193508)
 **SUCCESS** — all 4 jobs completed with conclusion=success (Ubuntu 24.04,
 Windows MSYS2 UCRT64 + GCC, Windows MSVC + vcpkg, C++26 P2741R3 Clang 18).
+CI has not been re-run on `a308b1f` (gh not authenticated); local build clean.
 
 Prior WP7.9 commit `6447a56`: Run ID 50473418790 (branch
 `feature/wp7.5-7.7-completion`): **SUCCESS** (conclusion=success).
