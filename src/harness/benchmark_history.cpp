@@ -548,7 +548,7 @@ LoadedArtifacts load_run_artifacts(const std::filesystem::path& directory) {
 
     const Json& tools = require_field(manifest, "tools", mctx);
     require_object(tools, mctx + " 'tools'");
-    const Json& allowlist = require_field(tools, "allowlist", mctx + " 'tools'");
+    const Json allowlist = require_field(tools, "allowlist", mctx + " 'tools'");
     if (!allowlist.is_array()) {
         fail(ErrorKind::ValidationError, mctx + " 'tools.allowlist' must be an array");
     }

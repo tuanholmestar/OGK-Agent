@@ -86,6 +86,7 @@ ogk::tools::ToolResult AgentLoop::execute_tool_call(
     const ogk::llm::ToolCall& tool_call,
     RunContext& context
 ) {
+    (void)context;
     return deps_.tool_registry.execute(tool_call.name, tool_call.arguments);
 }
 
@@ -110,6 +111,7 @@ bool AgentLoop::should_continue_after_llm_response(
     const ogk::llm::ChatResponse& response,
     RunContext& context
 ) {
+    (void)context;
     if (response.message.role != ogk::llm::MessageRole::Assistant) {
         return false;
     }
@@ -469,6 +471,7 @@ void AgentLoop::handle_llm_error(
     RunContext& context,
     AgentRunResult& result
 ) {
+    (void)context;
     result.termination_reason = TerminationReason::LLMError;
     result.diagnostics.push_back(std::string("LLMError: ") + error.what());
 }
@@ -478,6 +481,7 @@ void AgentLoop::handle_request_build_error(
     RunContext& context,
     AgentRunResult& result
 ) {
+    (void)context;
     result.termination_reason = TerminationReason::RequestBuildError;
     result.diagnostics.push_back(std::string("RequestBuildError: ") + error.what());
 }
@@ -487,6 +491,7 @@ void AgentLoop::handle_tool_execution_error(
     RunContext& context,
     AgentRunResult& result
 ) {
+    (void)context;
     result.termination_reason = TerminationReason::ToolExecutionError;
     result.diagnostics.push_back(std::string("ToolExecutionError: ") + error.what());
 }
@@ -496,6 +501,7 @@ void AgentLoop::handle_serialization_error(
     RunContext& context,
     AgentRunResult& result
 ) {
+    (void)context;
     result.termination_reason = TerminationReason::SerializationError;
     result.diagnostics.push_back(std::string("SerializationError: ") + error.what());
 }

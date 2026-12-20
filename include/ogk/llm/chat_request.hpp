@@ -17,7 +17,7 @@ struct ChatRequest {
 
     ChatOptions options;
 
-    std::optional<std::string> model;
+    std::optional<std::string> model = std::nullopt;
 };
 
 } // namespace ogk::llm

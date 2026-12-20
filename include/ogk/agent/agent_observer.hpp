@@ -21,15 +21,15 @@ enum class AgentEventType {
 };
 
 struct AgentEvent {
-    AgentEventType type;
+    AgentEventType type = AgentEventType::LlmResponseReceived;
     std::size_t step_index = 0;
     std::size_t tool_call_index = 0;
-    std::string assistant_content;
-    std::optional<ogk::llm::ToolCall> tool_call;
-    std::optional<std::string> serialized_tool_result;
+    std::string assistant_content = {};
+    std::optional<ogk::llm::ToolCall> tool_call = std::nullopt;
+    std::optional<std::string> serialized_tool_result = std::nullopt;
     std::chrono::milliseconds latency{0};
-    std::optional<ogk::llm::Usage> usage;
-    std::optional<TerminationReason> termination_reason;
+    std::optional<ogk::llm::Usage> usage = std::nullopt;
+    std::optional<TerminationReason> termination_reason = std::nullopt;
 };
 
 class AgentObserver {

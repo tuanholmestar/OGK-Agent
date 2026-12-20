@@ -26,7 +26,7 @@ using ConversationHistory = std::vector<ogk::llm::Message>;
 
 struct AgentRunRequest {
     std::string task;
-    std::optional<std::string> system_prompt;
+    std::optional<std::string> system_prompt = std::nullopt;
 };
 
 enum class TerminationReason {

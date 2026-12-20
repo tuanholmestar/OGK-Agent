@@ -131,8 +131,9 @@ namespace {
         );
     }
 
-    const std::filesystem::path relative =
-        std::filesystem::u8path(path.begin(), path.end());
+    const std::filesystem::path relative(
+        std::u8string(path.begin(), path.end())
+    );
     if (
         relative.is_absolute() ||
         relative.has_root_name() ||

@@ -662,8 +662,8 @@ int main() {
 
         protected:
             ogk::tools::ToolResult execute_tool_call(
-                const ogk::llm::ToolCall& tool_call,
-                RunContext& context
+                const ogk::llm::ToolCall&,
+                RunContext&
             ) override {
                 override_called = true;
                 throw std::runtime_error("Simulated execute_tool_call failure");

@@ -49,11 +49,6 @@ nlohmann::json optional_long_long(const std::optional<long long>& value) {
                 .value_or(nlohmann::json(nullptr));
 }
 
-nlohmann::json optional_string(const std::optional<std::string>& value) {
-    return value.transform([](const std::string& v) { return nlohmann::json(v); })
-                .value_or(nlohmann::json(nullptr));
-}
-
 Trajectory make_error_trajectory(const TaskDefinition& task, const std::string& model,
                                  const std::string& error) {
     Trajectory trajectory;

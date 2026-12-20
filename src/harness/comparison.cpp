@@ -58,6 +58,8 @@ int status_rank(EvaluationStatus status) {
             return 1;
         case EvaluationStatus::Error:
             return 2;
+        case EvaluationStatus::Blocked:
+            return 3;
     }
     return 2;
 }
@@ -291,7 +293,7 @@ void validate_manifest(const Json& manifest, const std::string& ctx) {
 
     const Json& tools = require_field(manifest, "tools", ctx);
     require_object(tools, ctx + " 'tools'");
-    const Json& allowlist = require_field(tools, "allowlist", ctx + " 'tools'");
+    const Json allowlist = require_field(tools, "allowlist", ctx + " 'tools'");
     if (!allowlist.is_array()) {
         fail(ErrorKind::ValidationError, ctx + " 'tools.allowlist' must be an array");
     }

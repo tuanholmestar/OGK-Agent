@@ -1233,7 +1233,7 @@ int main() {
         // With stricter output isolation, running into an existing directory should throw
         bool threw = false;
         try {
-            batch.run(
+            (void)batch.run(
                 {make_task("exp_task", EvalType::Keyword, "yes"),
                  make_task("ok_task", EvalType::Keyword, "yes2")},
                 out);
@@ -1536,11 +1536,11 @@ int main() {
 
         const auto tasks = std::vector{make_task("iso_test", EvalType::Keyword, "done")};
 
-        batch.run(tasks, temp.path / "out_collision");
+        (void)batch.run(tasks, temp.path / "out_collision");
 
         bool threw = false;
         try {
-            batch.run(tasks, temp.path / "out_collision");
+            (void)batch.run(tasks, temp.path / "out_collision");
         } catch (const std::runtime_error& error) {
             threw = true;
             check(std::string(error.what()).find("already exists") != std::string::npos,
@@ -1566,7 +1566,7 @@ int main() {
 
         bool threw = false;
         try {
-            batch.run(tasks, temp.path / "out_empty");
+            (void)batch.run(tasks, temp.path / "out_empty");
         } catch (const std::runtime_error&) {
             threw = true;
         }
@@ -1589,7 +1589,7 @@ int main() {
 
         bool threw = false;
         try {
-            batch.run(tasks, temp.path / "out_partial");
+            (void)batch.run(tasks, temp.path / "out_partial");
         } catch (const std::runtime_error&) {
             threw = true;
         }
@@ -1605,7 +1605,7 @@ int main() {
         batch.set_dataset_info({"ogk-core", "1.0.0"});
 
         const auto tasks = std::vector{make_task("manifest_test", EvalType::Keyword, "done")};
-        batch.run(tasks, temp.path / "out_manifest");
+        (void)batch.run(tasks, temp.path / "out_manifest");
 
         std::ifstream in(temp.path / "out_manifest" / "run_manifest.json");
         check(in.good(), "manifest file exists");
@@ -1652,7 +1652,7 @@ int main() {
         batch.set_dataset_info({"ogk-core", "1.0.0"});
 
         const auto tasks = std::vector{make_task("manifest_test", EvalType::Keyword, "done")};
-        batch.run(tasks, temp.path / "out_manifest");
+        (void)batch.run(tasks, temp.path / "out_manifest");
 
         std::ifstream in(temp.path / "out_manifest" / "run_manifest.json");
         json manifest = json::parse(in);
@@ -1668,7 +1668,7 @@ int main() {
         batch.set_dataset_info({"ogk-core", "1.0.0"});
 
         const auto tasks = std::vector{make_task("hash_test", EvalType::Keyword, "done")};
-        batch.run(tasks, temp.path / "out1");
+        (void)batch.run(tasks, temp.path / "out1");
 
         std::ifstream in1(temp.path / "out1" / "run_manifest.json");
         json manifest1 = json::parse(in1);
@@ -1680,7 +1680,7 @@ int main() {
         BatchRunner batch2(runner2);
         batch2.set_dataset_info({"ogk-core", "1.0.0"});
 
-        batch2.run(tasks, temp.path / "out2");
+        (void)batch2.run(tasks, temp.path / "out2");
 
         std::ifstream in2(temp.path / "out2" / "run_manifest.json");
         json manifest2 = json::parse(in2);
@@ -1698,7 +1698,7 @@ int main() {
         batch.set_dataset_info({"ogk-core", "1.0.0"});
 
         const auto tasks1 = std::vector{make_task("hash_test", EvalType::Keyword, "done")};
-        batch.run(tasks1, temp.path / "out1");
+        (void)batch.run(tasks1, temp.path / "out1");
 
         std::ifstream in1(temp.path / "out1" / "run_manifest.json");
         json manifest1 = json::parse(in1);
@@ -1711,7 +1711,7 @@ int main() {
         batch2.set_dataset_info({"ogk-core", "1.0.0"});
 
         const auto tasks2 = std::vector{make_task("hash_test", EvalType::Keyword, "different instruction")};
-        batch2.run(tasks2, temp.path / "out2");
+        (void)batch2.run(tasks2, temp.path / "out2");
 
         std::ifstream in2(temp.path / "out2" / "run_manifest.json");
         json manifest2 = json::parse(in2);
@@ -1744,7 +1744,7 @@ int main() {
         HarnessRunner runner1(llm, config1);
         BatchRunner batch1(runner1);
         batch1.set_dataset_info({"ogk-core", "1.0.0"});
-        batch1.run({make_task("skill_test", EvalType::Keyword, "done")}, temp.path / "out1");
+        (void)batch1.run({make_task("skill_test", EvalType::Keyword, "done")}, temp.path / "out1");
 
         std::ifstream in1(temp.path / "out1" / "run_manifest.json");
         json manifest1 = json::parse(in1);
@@ -1758,7 +1758,7 @@ int main() {
         HarnessRunner runner2(llm2, config2);
         BatchRunner batch2(runner2);
         batch2.set_dataset_info({"ogk-core", "1.0.0"});
-        batch2.run({make_task("skill_test", EvalType::Keyword, "done")}, temp.path / "out2");
+        (void)batch2.run({make_task("skill_test", EvalType::Keyword, "done")}, temp.path / "out2");
 
         std::ifstream in2(temp.path / "out2" / "run_manifest.json");
         json manifest2 = json::parse(in2);
@@ -1779,7 +1779,7 @@ int main() {
         BatchRunner batch(runner);
         batch.set_dataset_info({"ogk-core", "1.0.0"});
 
-        batch.run({make_task("skill_test", EvalType::Keyword, "done")}, temp.path / "out_skills");
+        (void)batch.run({make_task("skill_test", EvalType::Keyword, "done")}, temp.path / "out_skills");
 
         std::ifstream in(temp.path / "out_skills" / "run_manifest.json");
         json manifest = json::parse(in);
@@ -1797,7 +1797,7 @@ int main() {
         BatchRunner batch(runner);
         batch.set_dataset_info({"ogk-core", "1.0.0"});
 
-        batch.run({make_task("git_test", EvalType::Keyword, "done")}, temp.path / "out_git");
+        (void)batch.run({make_task("git_test", EvalType::Keyword, "done")}, temp.path / "out_git");
 
         std::ifstream in(temp.path / "out_git" / "run_manifest.json");
         json manifest = json::parse(in);
@@ -1813,7 +1813,7 @@ int main() {
         BatchRunner batch(runner);
         batch.set_dataset_info({"ogk-core", "1.0.0"});
 
-        batch.run({make_task("secret_test", EvalType::Keyword, "done")}, temp.path / "out_secret");
+        (void)batch.run({make_task("secret_test", EvalType::Keyword, "done")}, temp.path / "out_secret");
 
         std::ifstream in(temp.path / "out_secret" / "run_manifest.json");
         json manifest = json::parse(in);
@@ -1840,7 +1840,7 @@ int main() {
         BatchRunner batch(runner);
         batch.set_dataset_info({"ogk-core", "1.0.0"});
 
-        batch.run({make_task("model_test", EvalType::Keyword, "done")}, temp.path / "out_model");
+        (void)batch.run({make_task("model_test", EvalType::Keyword, "done")}, temp.path / "out_model");
 
         std::ifstream in(temp.path / "out_model" / "run_manifest.json");
         json manifest = json::parse(in);
